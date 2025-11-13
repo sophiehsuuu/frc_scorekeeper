@@ -185,14 +185,8 @@ def main() -> None:
 					flash_until[team] = (lbl, fi + args.flash_frames)
 					dirty_counters = True
 
-				# If counters changed, print compact per-team totals to terminal
+				# Defer printing; we'll emit a compact summary at the end to avoid clutter during playback
 				if dirty_counters:
-					lines: List[str] = []
-					for team in sorted(team_counters.keys()):
-						ts = team_counters[team]
-						lines.append(f"{team}: L1={ts['coral_L1']} L2={ts['coral_L2']} L3={ts['coral_L3']} L4={ts['coral_L4']} P={ts['algae_processor']} N={ts['algae_net']}")
-					if lines:
-						print(f"[frame {fi}] " + " | ".join(lines))
 					dirty_counters = False
 
 				# Draw coral/algae detections if provided
@@ -240,6 +234,24 @@ def main() -> None:
 				vw.write(frame)
 
 	print(f"[OK] wrote {args.out_video}")
+	# Print final summary to terminal after render completes
+	try:
+		# Reconstruct totals from events for a final print
+		ev = read_events_csv(Path(args.events_csv))
+		totals: Dict[str, Dict[str, int]] = {}
+		for _, rows in ev.items():
+			for r in rows:
+				team = r.get("team") or ""
+				if not team:
+					continue
+				update_team_counters(totals, team, r.get("event") or "")
+		if totals:
+			print("\nFinal per-team totals:")
+			for team in sorted(totals.keys()):
+				ts = totals[team]
+				print(f"{team}: L1={ts['coral_L1']} L2={ts['coral_L2']} L3={ts['coral_L3']} L4={ts['coral_L4']} P={ts['algae_processor']} N={ts['algae_net']}")
+	except Exception:
+		pass
 
 
 if __name__ == "__main__":

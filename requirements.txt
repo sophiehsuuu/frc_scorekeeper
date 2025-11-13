@@ -1,0 +1,37 @@
+--extra-index-url https://download.pytorch.org/whl/cu124
+# Core
+numpy
+opencv-python
+pyyaml
+pandas
+scipy
+tqdm
+
+# Detection / Tracking
+ultralytics==8.2.103
+torch==2.6.0+cu124
+torchvision==0.21.0+cu124
+lapx
+filterpy
+
+# OCR
+pytesseract
+python-bidi
+Pillow
+
+# Viz / UI
+matplotlib
+seaborn
+streamlit
+
+# Video
+moviepy
+ffmpeg-python
+
+# Geometry / Analytics
+shapely
+pyarrow
+
+# Utils
+psutil
+jsonschema

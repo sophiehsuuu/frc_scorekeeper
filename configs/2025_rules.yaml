@@ -1,0 +1,125 @@
+time_mode: "elapsed"   # "elapsed" (s since match start) or "remaining"
+transition_gap_s: 3    # dead time between auto end and teleop start
+
+# === NEW: where to load the field polygons (blue/red) ===
+rois_file: configs/2025_field_rois.yaml
+camera:
+  layout: einstein_reefscapes
+  view: top_fullfield
+
+periods:
+  - name: auto
+    start_s: 0
+    end_s: 15
+    grace_s: 3
+  - name: teleop
+    start_s: 18          # start_s = (auto.end + transition_gap_s)
+    end_s: 153           # 2:33 elapsed total (15 + 3 + 135)
+    grace_s: 3
+  - name: endgame_assessment
+    start_s: 156
+    end_s: 999
+
+scoring_objects:
+  # coral (per-level)
+  - key: coral_L1
+    label: "Coral L1"
+    base_points:
+      auto: 3
+      teleop: 2
+    roi_key: reef_L1_trough
+    entry_rule: settled_in_trough
+    min_settle_frames: 3
+    cooldown_s: 0.5
+
+  - key: coral_L2
+    label: "Coral L2"
+    base_points: { auto: 4, teleop: 3 }
+    roi_key: reef_L2_branches
+    entry_rule: branch_inserted
+    min_settle_frames: 2
+    cooldown_s: 0.5
+
+  - key: coral_L3
+    label: "Coral L3"
+    base_points: { auto: 6, teleop: 4 }
+    roi_key: reef_L3_branches
+    entry_rule: branch_inserted
+    min_settle_frames: 2
+    cooldown_s: 0.5
+
+  - key: coral_L4
+    label: "Coral L4"
+    base_points: { auto: 7, teleop: 5 }
+    roi_key: reef_L4_branches
+    entry_rule: branch_inserted
+    min_settle_frames: 2
+    cooldown_s: 0.5
+
+  # algae
+  - key: algae_processor
+    label: "Algae → Processor"
+    base_points: { auto: 6, teleop: 6 }
+    roi_key: processor_opening
+    entry_rule: passes_sensor_plane
+    cooldown_s: 0.5
+
+  - key: algae_net
+    label: "Algae → Net"
+    base_points: { auto: 4, teleop: 4 }
+    roi_key: net_perimeter
+    entry_rule: above_and_within_perimeter
+    cooldown_s: 0.5
+
+robot_actions:
+  - key: leave_starting_line
+    phase: auto
+    points: 3
+    roi_key: robot_starting_line
+    rule: bumpers_cross_line_by_end_of_auto
+
+  - key: park_barge_zone
+    phase: teleop
+    points: 2
+    roi_key: barge_zone
+    rule: bumpers_inside_at_match_end
+
+  - key: cage_shallow
+    phase: teleop
+    points: 6
+    roi_key: cage_shallow_contact_zone
+    rule: off_ground_only_touching_allowed
+
+  - key: cage_deep
+    phase: teleop
+    points: 12
+    roi_key: cage_deep_contact_zone
+    rule: off_ground_only_touching_allowed
+
+coopertition:
+  processor_algae_required_per_alliance: 2
+  coral_rp_levels_required_default: 4
+  coral_rp_levels_required_with_coop: 3
+
+ranking_points:
+  auto_rp:
+    all_robots_leave: true
+    min_coral_auto: 1
+  coral_rp:
+    levels_required: 4            # overridden to 3 if coop met
+    per_level_min_coral: 7
+  barge_rp:
+    min_points: 16
+  match_outcome:
+    win_rp: 3
+    tie_rp: 1
+
+attribution:
+  nearest_robot_max_m: 2.0
+  possession_overlap_ratio: 0.30
+  time_tolerance_s: 1.2
+
+filters:
+  min_delta_points: 1
+  max_delta_points: 15
+  require_clock_known: true

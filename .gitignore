@@ -1,0 +1,72 @@
+
+# Byte-compiled / cache
+__pycache__/
+*.py[cod]
+*.so
+
+# Virtual env
+.venv/
+env/
+venv/
+
+# Data & Models
+data/
+outputs/
+*.mp4
+*.avi
+*.mov
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Editors / IDE
+.vscode/
+.idea/
+*.code-workspace
+
+# Python tooling caches and reports
+.mypy_cache/
+.pytest_cache/
+.hypothesis/
+.ipynb_checkpoints/
+.coverage
+coverage.xml
+dist/
+build/
+*.egg-info/
+
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.mp4 binary
+*.mov binary
+*.avi
+models/reefscape_yolov8s22_vid/
+
+# Local environment files
+.env
+*.env
+.env.*
+
+# Logs
+logs/
+*.log
+
+# Helper scripts not meant for commit (validation/test/check/dev/playground)
+scripts/**/validate*.py
+scripts/**/*_validate.py
+scripts/**/test_*.py
+scripts/**/*_test.py
+scripts/**/check_*.py
+scripts/**/*_check.py
+scripts/**/dev_*.py
+scripts/**/*_dev.py
+scripts/**/scratch_*.py
+scripts/**/playground*/
+scripts/**/tmp*/
+
+# Windows
+desktop.ini

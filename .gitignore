@@ -70,3 +70,5 @@ scripts/**/tmp*/
 
 # Windows
 desktop.ini
+
+docs/

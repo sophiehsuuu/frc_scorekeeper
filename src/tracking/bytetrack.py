@@ -61,7 +61,7 @@ class Tracker:
 			tr.time_since_update += 1
 			tr.age += 1
 
-		# Greedy assignment by IOU to active tracks
+		# Assignment by IOU to active tracks
 		assigned_tr_ids: set[int] = set()
 		used_det_idx: set[int] = set()
 

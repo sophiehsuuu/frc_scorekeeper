@@ -3,6 +3,11 @@
 
 End-to-end pipeline to analyze FRC match videos from a **full-field camera**, reconcile with the **official broadcast** (clock/scores), and produce per-team scoring timelines, cycle times, heatmaps, and defense metrics.
 
+## 📚 Documentation
+
+- **[Portfolio Documentation](docs/PORTFOLIO.md)** - Comprehensive technical overview for portfolios/resumes
+- **[Portfolio Summary](docs/PORTFOLIO_SUMMARY.md)** - Quick reference with key code snippets
+
 ## Quick Start
 
 ```bash

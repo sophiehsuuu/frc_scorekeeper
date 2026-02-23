@@ -34,7 +34,7 @@ def main() -> None:
 	ap.add_argument("--image", default="", help="Path to image (PNG/JPG)")
 	ap.add_argument("--video", default="", help="Video path to sample a frame from")
 	ap.add_argument("--time_s", type=float, default=10.0, help="Timestamp to sample from video")
-	ap.add_argument("--field_rois", default=str(PROJECT_ROOT / "configs" / "2025_field_rois.yaml"))
+	ap.add_argument("--field_rois", default=str(PROJECT_ROOT / "configs" / "2026_field_rois.yaml"))
 	ap.add_argument("--out", default=str(PROJECT_ROOT / "outputs" / "frames" / "homography_verify.png"))
 	args = ap.parse_args()
 

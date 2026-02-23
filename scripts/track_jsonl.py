@@ -1,6 +1,6 @@
 import json
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 import sys
 
@@ -16,11 +16,20 @@ from utils.video import VideoReader  # type: ignore  # noqa: E402
 from tracking.bytetrack import Tracker  # type: ignore  # noqa: E402
 
 
+# Colors for different object classes
+CLASS_COLORS = {
+	"robot": (0, 255, 0),    # Green
+	"fuel": (0, 165, 255),   # Orange
+}
+
+
 def draw_tracks(frame, tracks, color=(0, 255, 0)):
 	for tr in tracks:
 		x1, y1, x2, y2 = tr["xyxy"]
-		cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
-		label = f"ID {tr['id']}"
+		cls_name = tr.get("cls_name", "robot").lower()
+		draw_color = CLASS_COLORS.get(cls_name, color)
+		cv2.rectangle(frame, (x1, y1), (x2, y2), draw_color, 2)
+		label = f"{cls_name[0].upper()}{tr['id']}"  # R1, F1, etc.
 		cv2.putText(frame, label, (x1, max(0, y1 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 3, cv2.LINE_AA)
 		cv2.putText(frame, label, (x1, max(0, y1 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2, cv2.LINE_AA)
 	return frame
@@ -61,12 +70,13 @@ def ask_alliance_binding(preview_frame_path: Optional[Path], panel_hint: str = "
 
 def main() -> None:
 	import argparse
-	ap = argparse.ArgumentParser(description="Track robots from detection JSONL and bind team numbers interactively.")
+	ap = argparse.ArgumentParser(description="Track robots and fuel balls from detection JSONL and bind team numbers interactively.")
 	ap.add_argument("--in_jsonl", required=True, help="Input detections JSONL (from detect_to_jsonl.py)")
 	ap.add_argument("--video", default="", help="Optional source video for preview image")
 	default_out = PROJECT_ROOT / "outputs" / "tracks" / "tracks.jsonl"
 	ap.add_argument("--out_jsonl", default=str(default_out), help="Output tracks JSONL")
-	ap.add_argument("--min_conf", type=float, default=0.6)
+	ap.add_argument("--min_conf", type=float, default=0.6, help="Min confidence for robot detections")
+	ap.add_argument("--min_conf_fuel", type=float, default=0.4, help="Min confidence for fuel ball detections")
 	ap.add_argument("--iou_thresh", type=float, default=0.6)
 	ap.add_argument("--max_age", type=int, default=45)
 	ap.add_argument("--persist_age", type=int, default=90, help="Keep lost IDs this many frames for reattachment")
@@ -80,9 +90,12 @@ def main() -> None:
 	ap.add_argument("--panel", type=str, default="", help="Optional panel hint to display in the binding prompt, e.g., 'top' or 'bottom'")
 	ap.add_argument("--rect", type=str, default="", help="Optional crop gate 'x1,y1,x2,y2' – keep detections whose centers fall inside")
 	ap.add_argument("--min_area_px", type=int, default=800, help="Discard robot boxes with smaller pixel area")
+	ap.add_argument("--min_area_fuel_px", type=int, default=100, help="Discard fuel boxes with smaller pixel area")
 	ap.add_argument("--top_k", type=int, default=12, help="Keep at most K highest-confidence robot detections per frame (0=disable)")
 	ap.add_argument("--bind_min", type=int, default=6, help="Min active tracks to trigger binding prompt (set 1 for panel labeling)")
 	ap.add_argument("--force_bind", action="store_true", help="Force binding prompt at first opportunity")
+	ap.add_argument("--track_fuel", action="store_true", help="Also track fuel balls (requires 'fuel' class in detections)")
+	ap.add_argument("--game_year", type=str, default="2026", help="Game year (2025 uses coral/algae, 2026 uses fuel)")
 	args = ap.parse_args()
 
 	# Allow --starttime to override --start_s if provided
@@ -118,7 +131,12 @@ def main() -> None:
 		start_frame = max(0, int(args.start_s * fps))
 		end_frame_exclusive = max(0, int(total_frames - args.end_margin_s * fps)) if total_frames > 0 else None
 
-	tracker = Tracker(iou_thresh=args.iou_thresh, max_age=args.max_age, min_conf=args.min_conf, persist_age=args.persist_age, reattach_iou=args.reattach_iou, reattach_radius_px=args.reattach_radius_px)
+	# Create trackers for each object class
+	robot_tracker = Tracker.for_class("robot", min_conf=args.min_conf)
+	fuel_tracker = Tracker.for_class("fuel", min_conf=args.min_conf_fuel) if args.track_fuel else None
+	
+	# ID offset for fuel tracks to avoid collision with robot IDs
+	FUEL_ID_OFFSET = 10000
 
 	# Optional pre-provided alliance maps
 	alliance_binding: Dict[str, Dict[int, str]] = {"blue": {}, "red": {}}
@@ -144,42 +162,67 @@ def main() -> None:
 			if end_frame_exclusive is not None and frame_i >= end_frame_exclusive:
 				break
 
-			# filter to robots only if class names available
+			# Filter detections by class
 			robots = []
+			fuels = []
 			for d in dets:
-				cls_name = d.get("cls_name") or ""
-				if cls_name.lower() == "robot":
-					x1, y1, x2, y2 = d["xyxy"]
-					area = max(0, x2 - x1) * max(0, y2 - y1)
+				cls_name = (d.get("cls_name") or "").lower()
+				x1, y1, x2, y2 = d["xyxy"]
+				area = max(0, x2 - x1) * max(0, y2 - y1)
+				cx = (x1 + x2) * 0.5
+				cy = (y1 + y2) * 0.5
+				
+				# Apply rect gate if specified
+				if rect_gate is not None:
+					rx1, ry1, rx2, ry2 = rect_gate
+					if not (rx1 <= cx <= rx2 and ry1 <= cy <= ry2):
+						continue
+				
+				if cls_name == "robot":
 					if area < args.min_area_px:
 						continue
-					cx = (x1 + x2) * 0.5
-					cy = (y1 + y2) * 0.5
-					if rect_gate is not None:
-						rx1, ry1, rx2, ry2 = rect_gate
-						if not (rx1 <= cx <= rx2 and ry1 <= cy <= ry2):
-							continue
-					robots.append({"xyxy": [x1, y1, x2, y2], "conf": d.get("conf", 0.0), "cls_name": cls_name})
-			# Keep only top-K by confidence if requested
+					robots.append({"xyxy": [x1, y1, x2, y2], "conf": d.get("conf", 0.0), "cls_name": "robot"})
+				elif cls_name == "fuel" and args.track_fuel:
+					if area < args.min_area_fuel_px:
+						continue
+					fuels.append({"xyxy": [x1, y1, x2, y2], "conf": d.get("conf", 0.0), "cls_name": "fuel"})
+			
+			# Keep only top-K robots by confidence if requested
 			if args.top_k and args.top_k > 0 and len(robots) > args.top_k:
 				robots = sorted(robots, key=lambda r: float(r.get("conf", 0.0)), reverse=True)[:args.top_k]
 
-			# update tracker
-			active = tracker.update(robots)
+			# Update trackers
+			active_robots = robot_tracker.update(robots)
+			active_fuels = fuel_tracker.update(fuels) if fuel_tracker else []
 
 			# Prepare output tracks row
 			row_tracks: List[Dict] = []
-			for tr in active:
+			
+			# Add robot tracks
+			for tr in active_robots:
 				x1, y1, x2, y2 = tr.xyxy
 				row_tracks.append({
 					"id": tr.id,
 					"cls_name": tr.cls_name,
 					"conf": tr.conf,
 					"xyxy": [x1, y1, x2, y2],
+					"velocity": list(tr.velocity),
+				})
+			
+			# Add fuel tracks (with ID offset to avoid collision)
+			for tr in active_fuels:
+				x1, y1, x2, y2 = tr.xyxy
+				row_tracks.append({
+					"id": tr.id + FUEL_ID_OFFSET,
+					"cls_name": tr.cls_name,
+					"conf": tr.conf,
+					"xyxy": [x1, y1, x2, y2],
+					"velocity": list(tr.velocity),
 				})
 
-			# If we have enough active (or forced) and no binding yet, save a preview and ask mapping
-			ready_for_binding = (len(team_binding) == 0) and (args.force_bind or (len({t["id"] for t in row_tracks}) >= args.bind_min))
+			# If we have enough active robots (or forced) and no binding yet, save a preview and ask mapping
+			robot_tracks = [t for t in row_tracks if t.get("cls_name", "").lower() == "robot"]
+			ready_for_binding = (len(team_binding) == 0) and (args.force_bind or (len({t["id"] for t in robot_tracks}) >= args.bind_min))
 			# Enforce start time for binding if fps known
 			if ready_for_binding and start_frame is not None and frame_i < start_frame:
 				ready_for_binding = False

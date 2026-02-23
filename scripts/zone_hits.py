@@ -39,8 +39,8 @@ def main() -> None:
 	import argparse
 	ap = argparse.ArgumentParser(description="Compute per-frame zone membership for robots using field coordinates.")
 	ap.add_argument("--tracks_field_jsonl", required=True, help="Input tracks with center_field_m (from tracks_to_field.py)")
-	ap.add_argument("--rules", default=str(PROJECT_ROOT / "configs" / "2025_rules.yaml"))
-	ap.add_argument("--field_rois", default=str(PROJECT_ROOT / "configs" / "2025_field_rois.yaml"))
+	ap.add_argument("--rules", default=str(PROJECT_ROOT / "configs" / "2026_rules.yaml"))
+	ap.add_argument("--field_rois", default=str(PROJECT_ROOT / "configs" / "2026_field_rois.yaml"))
 	default_out = PROJECT_ROOT / "outputs" / "zones" / "zone_hits.csv"
 	ap.add_argument("--out_csv", default=str(default_out))
 	args = ap.parse_args()

@@ -1,10 +1,19 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Tuple, Optional
 
 import numpy as np
 from ultralytics import YOLO
+
+
+# Default confidence thresholds per class
+DEFAULT_CLASS_CONF = {
+	"robot": 0.5,
+	"fuel": 0.35,  # Lower threshold for fast-moving balls
+	"coral": 0.4,
+	"algae": 0.4,
+}
 
 
 @dataclass
@@ -63,4 +72,64 @@ def infer(model: YOLO, frame: "np.ndarray", conf: float = 0.25) -> List[Detectio
 			)
 		)
 	return out
+
+
+def infer_with_class_conf(
+	model: YOLO,
+	frame: "np.ndarray",
+	class_conf: Optional[Dict[str, float]] = None,
+	default_conf: float = 0.25,
+) -> List[Detection]:
+	"""
+	Run inference with class-specific confidence thresholds.
+	
+	Args:
+		model: YOLO model
+		frame: Input frame
+		class_conf: Dict mapping class name -> confidence threshold
+		default_conf: Default confidence for classes not in class_conf
+	
+	Returns:
+		List of Detection objects that pass their class-specific thresholds
+	"""
+	# Use lowest threshold for initial inference
+	conf_thresholds = class_conf or DEFAULT_CLASS_CONF
+	min_conf = min(conf_thresholds.values()) if conf_thresholds else default_conf
+	
+	# Run inference with lowest threshold
+	all_dets = infer(model, frame, conf=min_conf)
+	
+	# Filter by class-specific thresholds
+	out: List[Detection] = []
+	for det in all_dets:
+		cls_name_lower = det.cls_name.lower()
+		threshold = conf_thresholds.get(cls_name_lower, default_conf)
+		if det.conf >= threshold:
+			out.append(det)
+	
+	return out
+
+
+def filter_by_class(detections: List[Detection], class_names: List[str]) -> List[Detection]:
+	"""Filter detections to only include specified class names (case-insensitive)."""
+	class_names_lower = {c.lower() for c in class_names}
+	return [d for d in detections if d.cls_name.lower() in class_names_lower]
+
+
+def filter_robots(detections: List[Detection]) -> List[Detection]:
+	"""Filter detections to only robots."""
+	return filter_by_class(detections, ["robot"])
+
+
+def filter_fuel(detections: List[Detection]) -> List[Detection]:
+	"""Filter detections to only fuel balls (2026 game)."""
+	return filter_by_class(detections, ["fuel"])
+
+
+def filter_game_pieces(detections: List[Detection], game_year: str = "2026") -> List[Detection]:
+	"""Filter detections to game pieces based on game year."""
+	if game_year == "2026":
+		return filter_by_class(detections, ["fuel"])
+	else:
+		return filter_by_class(detections, ["coral", "algae"])
 

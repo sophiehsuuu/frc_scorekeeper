@@ -1,7 +1,8 @@
 import csv
 import json
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Tuple, Optional
+from dataclasses import dataclass, field
 
 import sys
 import numpy as np
@@ -14,6 +15,49 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from utils.config import load_rules, load_field_rois  # type: ignore  # noqa: E402
+
+
+# ID offset used for fuel tracks in track_jsonl.py
+FUEL_ID_OFFSET = 10000
+
+
+@dataclass
+class BallRelease:
+    """Records a ball release event for attribution."""
+    ball_track_id: int
+    robot_track_id: int
+    robot_team: str
+    robot_alliance: str
+    release_frame: int
+    release_pos_px: Tuple[float, float]
+    release_pos_field: Tuple[float, float]
+    ball_velocity: Tuple[float, float] = (0.0, 0.0)
+
+
+@dataclass
+class BallTrajectory:
+    """Tracks ball position history for trajectory analysis."""
+    track_id: int
+    positions: List[Tuple[int, float, float]] = field(default_factory=list)  # (frame, field_x, field_y)
+    
+    def add_position(self, frame: int, field_x: float, field_y: float) -> None:
+        self.positions.append((frame, field_x, field_y))
+        # Keep only last 60 frames
+        if len(self.positions) > 60:
+            self.positions = self.positions[-60:]
+    
+    def get_velocity(self) -> Tuple[float, float]:
+        """Calculate average velocity from trajectory."""
+        if len(self.positions) < 2:
+            return (0.0, 0.0)
+        # Use last 10 positions for velocity calculation
+        pts = self.positions[-10:] if len(self.positions) >= 10 else self.positions
+        if pts[-1][0] == pts[0][0]:
+            return (0.0, 0.0)
+        dt = pts[-1][0] - pts[0][0]
+        vx = (pts[-1][1] - pts[0][1]) / dt
+        vy = (pts[-1][2] - pts[0][2]) / dt
+        return (vx, vy)
 
 
 def load_zone_hits(path: Path) -> Dict[Tuple[int, int], List[str]]:
@@ -35,20 +79,71 @@ def load_zone_hits(path: Path) -> Dict[Tuple[int, int], List[str]]:
     return by_frame_id
 
 
+def match_ball_to_release(
+    ball_trajectory: BallTrajectory,
+    release_candidates: List[BallRelease],
+    max_frames_back: int = 90,
+) -> Optional[BallRelease]:
+    """
+    Match a scored ball to its releasing robot using trajectory analysis.
+    Projects ball trajectory backwards to find which release position it originated from.
+    """
+    if len(ball_trajectory.positions) < 3:
+        return None
+    
+    # Calculate ball velocity
+    vx, vy = ball_trajectory.get_velocity()
+    if abs(vx) < 0.001 and abs(vy) < 0.001:
+        return None
+    
+    # Get most recent position (scoring position)
+    score_frame, score_x, score_y = ball_trajectory.positions[-1]
+    
+    best_release = None
+    best_distance = float('inf')
+    
+    for release in release_candidates:
+        frames_back = score_frame - release.release_frame
+        if frames_back < 0 or frames_back > max_frames_back:
+            continue
+        
+        # Project ball position back to release frame
+        projected_x = score_x - vx * frames_back
+        projected_y = score_y - vy * frames_back
+        
+        # Calculate distance from projected position to release position
+        rel_x, rel_y = release.release_pos_field
+        distance = ((projected_x - rel_x) ** 2 + (projected_y - rel_y) ** 2) ** 0.5
+        
+        # Prefer releases that are closer to the projected trajectory origin
+        # Also add time preference (prefer more recent releases)
+        score = distance + 0.01 * frames_back
+        
+        if distance < best_distance and distance < 3.0:  # Max 3m tolerance
+            best_distance = distance
+            best_release = release
+    
+    return best_release
+
+
 def main() -> None:
     import argparse
-    ap = argparse.ArgumentParser(description="Generate SCORE events by combining detections, tracks, and zone hits (piece-in-ROI, nearest robot).")
+    ap = argparse.ArgumentParser(description="Generate SCORE events by combining detections, tracks, and zone hits (piece-in-ROI, trajectory-based attribution).")
     ap.add_argument("--tracks_jsonl", required=True, help="Track JSONL with pixel xyxy and team/alliance (from track_jsonl.py)")
     ap.add_argument("--detections_jsonl", required=True, help="Detections JSONL (from detect_to_jsonl.py)")
     ap.add_argument("--zone_hits_csv", required=True, help="Zone hits CSV (from zone_hits.py)")
-    ap.add_argument("--rules", default=str(PROJECT_ROOT / "configs" / "2025_rules.yaml"))
-    ap.add_argument("--field_rois", default=str(PROJECT_ROOT / "configs" / "2025_field_rois.yaml"))
+    ap.add_argument("--rules", default=str(PROJECT_ROOT / "configs" / "2026_rules.yaml"))
+    ap.add_argument("--field_rois", default=str(PROJECT_ROOT / "configs" / "2026_field_rois.yaml"))
     default_out = PROJECT_ROOT / "outputs" / "events" / "events.csv"
     ap.add_argument("--out_csv", default=str(default_out))
     ap.add_argument("--pos_radius_px", type=float, default=120.0, help="Pixel radius to consider a piece 'held' by a robot.")
-    ap.add_argument("--zone_tolerance_frames", type=int, default=12, help="Check piece-in-ROI within +/- N frames around release.")
+    ap.add_argument("--zone_tolerance_frames", type=int, default=25, help="Check piece-in-ROI within +/- N frames around release (2026: 25).")
     ap.add_argument("--debug_csv", type=str, default="", help="Optional: write per-release debug rows here.")
     ap.add_argument("--event_cooldown_frames", type=int, default=6, help="Deduplicate same team/event/detail within this many frames.")
+    # Game year
+    ap.add_argument("--game_year", type=str, default="2026", choices=["2026"], help="Game year (2026: fuel)")
+    ap.add_argument("--max_flight_frames", type=int, default=90, help="Max frames for ball flight time (2026 only)")
+    ap.add_argument("--trajectory_min_frames", type=int, default=5, help="Min trajectory points for analysis (2026 only)")
     args = ap.parse_args()
 
     rules = load_rules(Path(args.rules))
@@ -66,6 +161,12 @@ def main() -> None:
 
     Path(args.out_csv).parent.mkdir(parents=True, exist_ok=True)
 
+    # Determine piece classes based on game year
+    if args.game_year == "2026":
+        piece_classes = ["fuel"]
+    else:
+        piece_classes = ["coral", "algae"]
+
     # Load detections per frame: store both pixel and field centers
     dets_by_frame_px: Dict[int, Dict[str, List[Tuple[float, float]]]] = {}
     dets_by_frame_field: Dict[int, Dict[str, List[Tuple[float, float]]]] = {}
@@ -73,8 +174,8 @@ def main() -> None:
         for line in f:
             js = json.loads(line)
             frame = int(js["frame"])
-            centers_px: Dict[str, List[Tuple[float, float]]] = {"coral": [], "algae": []}
-            centers_field: Dict[str, List[Tuple[float, float]]] = {"coral": [], "algae": []}
+            centers_px: Dict[str, List[Tuple[float, float]]] = {c: [] for c in piece_classes}
+            centers_field: Dict[str, List[Tuple[float, float]]] = {c: [] for c in piece_classes}
             for d in js.get("detections", []):
                 cls_name = (d.get("cls_name") or "").lower()
                 if cls_name not in centers_px:
@@ -94,37 +195,48 @@ def main() -> None:
     # Helper: piece point inside alliance ROI sets
     rois = field.rois  # alliance-specific
 
-    def piece_rois_at(pt_field: Tuple[float, float]) -> List[Tuple[str, str]]:
+    def point_in_polygon(x: float, y: float, poly: List[List[float]]) -> bool:
+        """Ray-casting point-in-polygon test."""
+        inside = False
+        coords = [(float(px), float(py)) for px, py in poly]
+        if len(coords) < 3:
+            return False
+        x0, y0 = coords[-1]
+        for x1, y1 in coords:
+            if ((y1 > y) != (y0 > y)) and (x < (x0 - x1) * (y - y1) / (y0 - y1 + 1e-12) + x1):
+                inside = not inside
+            x0, y0 = x1, y1
+        return inside
+
+    def piece_rois_at(pt_field: Tuple[float, float], game_year: str = "2026") -> List[Tuple[str, str]]:
         x, y = pt_field
         hits: List[Tuple[str, str]] = []
-        # coral levels (L4→L1), processor, net
-        order = [
-            "reef_L4_branches",
-            "reef_L3_branches",
-            "reef_L2_branches",
-            "reef_L1_trough",
-            "processor_opening",
-            "net_perimeter",
-        ]
+        
+        # Define ROI order based on game year
+        if game_year == "2026":
+            # 2026: HUB is single scoring zone
+            order = ["hub"]
+        else:
+            # Legacy: coral levels (L4→L1), processor, net
+            order = [
+                "reef_L4_branches",
+                "reef_L3_branches",
+                "reef_L2_branches",
+                "reef_L1_trough",
+                "processor_opening",
+                "net_perimeter",
+            ]
+        
         for rk in order:
             for ally in ("blue", "red"):
                 if ally in rois and rk in rois[ally]:
                     for poly in rois[ally][rk].get("polygons", []):
-                        # simple point in polygon (ray-casting)
-                        inside = False
-                        coords = [(float(px), float(py)) for px, py in poly]
-                        if len(coords) >= 3:
-                            x0, y0 = coords[-1]
-                            for x1, y1 in coords:
-                                if ((y1 > y) != (y0 > y)) and (x < (x0 - x1) * (y - y1) / (y0 - y1 + 1e-12) + x1):
-                                    inside = not inside
-                                x0, y0 = x1, y1
-                        if inside:
+                        if point_in_polygon(x, y, poly):
                             hits.append((rk, ally))
                             break
         return hits
 
-    # Track possession per track
+    # Track possession per robot track (robot_track_id -> piece_class)
     state_has: Dict[int, str] = {}
     # Previous frame labeled tracks for identity upkeep
     prev_labeled: List[Dict] = []
@@ -132,6 +244,18 @@ def main() -> None:
     last_emit: Dict[Tuple[str, str, str], int] = {}
     # Dedup within-frame: claimed piece pixels per frame (avoid multi-count)
     claimed_pieces: Dict[int, List[Tuple[float, float]]] = {}
+    
+    # ===== 2026 Ball-to-Robot Attribution =====
+    # Ball release registry: ball_track_id -> BallRelease
+    ball_release_registry: Dict[int, BallRelease] = {}
+    # Recent releases for trajectory matching (kept for max_flight_frames)
+    recent_releases: List[BallRelease] = []
+    # Ball trajectories: ball_track_id -> BallTrajectory
+    ball_trajectories: Dict[int, BallTrajectory] = {}
+    # Ball possession: ball_track_id -> (robot_track_id, robot_team, robot_alliance)
+    ball_possession: Dict[int, Tuple[int, str, str]] = {}
+    # Scored balls (to avoid double counting)
+    scored_ball_ids: set[int] = set()
 
     def iou_xyxy(a: Tuple[float, float, float, float], b: Tuple[float, float, float, float]) -> float:
         ax1, ay1, ax2, ay2 = a
@@ -187,10 +311,81 @@ def main() -> None:
                 frame = int(js["frame"])
                 # Per-frame team dedup to avoid double counting when the same robot appears in multiple panels
                 emitted_teams_this_frame: set[str] = set()
-                px = dets_by_frame_px.get(frame, {"coral": [], "algae": []})
-                fld = dets_by_frame_field.get(frame, {"coral": [], "algae": []})
-
+                
+                # Get piece detections for this frame based on game year
+                default_pieces = {c: [] for c in piece_classes}
+                px = dets_by_frame_px.get(frame, default_pieces)
+                fld = dets_by_frame_field.get(frame, default_pieces)
+                
+                # Separate robot and fuel tracks
+                robot_tracks = []
+                fuel_tracks = []
                 for t in js.get("tracks", []):
+                    cls_name = (t.get("cls_name") or "robot").lower()
+                    if cls_name == "fuel":
+                        fuel_tracks.append(t)
+                    else:
+                        robot_tracks.append(t)
+                
+                # ===== 2026: Update ball trajectories and check for scores =====
+                if args.game_year == "2026":
+                    for ft in fuel_tracks:
+                        ball_id = int(ft["id"])
+                        x1, y1, x2, y2 = ft["xyxy"]
+                        bcx = 0.5 * (x1 + x2)
+                        bcy = 0.5 * (y1 + y2)
+                        bfx, bfy = pixel_to_field(bcx, bcy)
+                        
+                        # Update trajectory
+                        if ball_id not in ball_trajectories:
+                            ball_trajectories[ball_id] = BallTrajectory(track_id=ball_id)
+                        ball_trajectories[ball_id].add_position(frame, bfx, bfy)
+                        
+                        # Check if ball is in a HUB (scoring zone)
+                        ball_rois = piece_rois_at((bfx, bfy), game_year="2026")
+                        if ball_rois and ball_id not in scored_ball_ids:
+                            roi_key, roi_alliance = ball_rois[0]
+                            
+                            # Try to attribute this score
+                            attributed_team = ""
+                            attributed_alliance = roi_alliance
+                            
+                            # First: check release registry
+                            if ball_id in ball_release_registry:
+                                release = ball_release_registry[ball_id]
+                                attributed_team = release.robot_team
+                                attributed_alliance = release.robot_alliance
+                            else:
+                                # Fallback: trajectory analysis
+                                traj = ball_trajectories.get(ball_id)
+                                if traj and len(traj.positions) >= args.trajectory_min_frames:
+                                    matched_release = match_ball_to_release(
+                                        traj, recent_releases, max_frames_back=args.max_flight_frames
+                                    )
+                                    if matched_release:
+                                        attributed_team = matched_release.robot_team
+                                        attributed_alliance = matched_release.robot_alliance
+                            
+                            # Emit score event
+                            event = "SCORE_hub"
+                            detail = roi_key
+                            team_key = attributed_team if attributed_team else f"ally:{attributed_alliance}"
+                            key = (team_key, event, detail)
+                            last = last_emit.get(key, -10**9)
+                            
+                            if attributed_team and (attributed_team in emitted_teams_this_frame):
+                                pass  # Skip duplicate
+                            elif frame - last >= args.event_cooldown_frames:
+                                w.writerow([frame, attributed_team, attributed_alliance, event, detail])
+                                last_emit[key] = frame
+                                scored_ball_ids.add(ball_id)
+                                if attributed_team:
+                                    emitted_teams_this_frame.add(attributed_team)
+                    
+                    # Clean up old releases
+                    recent_releases[:] = [r for r in recent_releases if frame - r.release_frame <= args.max_flight_frames]
+
+                for t in robot_tracks:
                     tid = int(t["id"])
                     team = t.get("team", "") or ""
                     alliance = t.get("alliance", "") or ""
@@ -216,6 +411,47 @@ def main() -> None:
                             alliance = best_alliance
                             id_to_team[tid] = (team, alliance)
 
+                    # ===== 2026: Track ball possession by ball track ID =====
+                    if args.game_year == "2026":
+                        # Check which fuel balls are near this robot
+                        for ft in fuel_tracks:
+                            ball_id = int(ft["id"])
+                            bx1, by1, bx2, by2 = ft["xyxy"]
+                            bcx = 0.5 * (bx1 + bx2)
+                            bcy = 0.5 * (by1 + by2)
+                            dist = ((rcx - bcx) ** 2 + (rcy - bcy) ** 2) ** 0.5
+                            
+                            if dist < args.pos_radius_px:
+                                # Robot possesses this ball
+                                if ball_id not in ball_possession:
+                                    # Acquire possession
+                                    ball_possession[ball_id] = (tid, team, alliance)
+                            else:
+                                # Check if this robot just released this ball
+                                if ball_id in ball_possession:
+                                    poss_robot_id, poss_team, poss_alliance = ball_possession[ball_id]
+                                    if poss_robot_id == tid:
+                                        # Robot released this ball - record in registry
+                                        bfx, bfy = pixel_to_field(bcx, bcy)
+                                        ball_velocity = tuple(ft.get("velocity", [0.0, 0.0]))
+                                        release = BallRelease(
+                                            ball_track_id=ball_id,
+                                            robot_track_id=tid,
+                                            robot_team=poss_team,
+                                            robot_alliance=poss_alliance,
+                                            release_frame=frame,
+                                            release_pos_px=(bcx, bcy),
+                                            release_pos_field=(bfx, bfy),
+                                            ball_velocity=ball_velocity,  # type: ignore
+                                        )
+                                        ball_release_registry[ball_id] = release
+                                        recent_releases.append(release)
+                                        del ball_possession[ball_id]
+                        
+                        # Skip legacy possession tracking for 2026
+                        continue
+                    
+                    # ===== Legacy: Track possession by nearest piece detection =====
                     def nearest_dist_px(class_name: str) -> float:
                         best = 1e12
                         for (cx, cy) in px.get(class_name, []):
@@ -371,9 +607,9 @@ def main() -> None:
                     # Maintain
                     state_has[tid] = has_now
 
-                # Update prev_labeled set for next frame
+                # Update prev_labeled set for next frame (robots only)
                 prev_labeled = []
-                for t in js.get("tracks", []):
+                for t in robot_tracks:
                     tid = int(t["id"])
                     team = t.get("team", "") or ""
                     alliance = t.get("alliance", "") or ""

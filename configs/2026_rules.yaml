@@ -1,0 +1,139 @@
+time_mode: "elapsed"   # "elapsed" (s since match start) or "remaining"
+transition_gap_s: 0    # no gap - AUTO flows directly into teleop
+
+# === Config file for field polygons (blue/red HUBs) ===
+rois_file: configs/2026_field_rois.yaml
+camera:
+  layout: rebuilt_2026
+  view: main
+
+# Field dimensions (meters)
+field_size_m:
+  x: 16.54  # 651.2 inches
+  y: 8.07   # 317.7 inches
+
+# Match periods based on REBUILT 2026 game manual
+# Timer values are converted to elapsed seconds from match start
+periods:
+  - name: auto
+    start_s: 0
+    end_s: 20
+    grace_s: 2
+    hub_active: both  # Both HUBs active during AUTO
+  
+  - name: transition_shift
+    start_s: 20
+    end_s: 30
+    grace_s: 0
+    hub_active: both  # Both HUBs active during transition
+  
+  - name: shift_1
+    start_s: 30
+    end_s: 55
+    grace_s: 0
+    # HUB active depends on AUTO result:
+    # - If RED won AUTO: RED active, BLUE inactive
+    # - If BLUE won AUTO: BLUE active, RED inactive
+    hub_active: auto_winner
+  
+  - name: shift_2
+    start_s: 55
+    end_s: 80
+    grace_s: 0
+    hub_active: auto_loser  # Opposite of shift_1
+  
+  - name: shift_3
+    start_s: 80
+    end_s: 105
+    grace_s: 0
+    hub_active: auto_winner
+  
+  - name: shift_4
+    start_s: 105
+    end_s: 130
+    grace_s: 0
+    hub_active: auto_loser
+  
+  - name: endgame
+    start_s: 130
+    end_s: 160
+    grace_s: 2
+    hub_active: both  # Both HUBs active during endgame
+
+# Scoring objects - fuel balls only
+scoring_objects:
+  - key: fuel_hub
+    label: "Fuel → HUB"
+    base_points:
+      auto: 2
+      teleop: 1
+    roi_key: hub
+    entry_rule: ball_enters_hub
+    cooldown_s: 0.3
+    # Only counts when HUB is active for that alliance
+    requires_active_hub: true
+
+# Robot actions
+robot_actions:
+  - key: leave_starting_line
+    phase: auto
+    points: 3
+    roi_key: robot_starting_line
+    rule: bumpers_cross_line_by_end_of_auto
+
+  - key: tower_climb
+    phase: endgame
+    points: 15
+    roi_key: tower_contact_zone
+    rule: supported_by_tower_at_match_end
+
+# HUB activation logic
+hub_activation:
+  auto_winner_determination: fuel_count  # Count fuel scored during AUTO
+  # If tied, FMS selection (we use blue as default for simulation)
+  tie_breaker: blue
+  
+  # Active/inactive patterns per shift
+  patterns:
+    auto_winner:
+      shift_1: active
+      shift_2: inactive
+      shift_3: active
+      shift_4: inactive
+    auto_loser:
+      shift_1: inactive
+      shift_2: active
+      shift_3: inactive
+      shift_4: active
+
+# Ranking points (placeholder - adjust based on actual game manual)
+ranking_points:
+  auto_rp:
+    all_robots_leave: true
+    min_fuel_auto: 3
+  fuel_rp:
+    min_fuel_scored: 20
+  climb_rp:
+    all_robots_climb: true
+  match_outcome:
+    win_rp: 3
+    tie_rp: 1
+
+# Attribution settings for ball-to-robot matching
+attribution:
+  # Use trajectory-based attribution for long-distance shots
+  method: trajectory
+  # Max distance to project trajectory backwards (meters)
+  max_trajectory_distance_m: 10.0
+  # Max frames to look back for releases
+  max_flight_frames: 90
+  # Fallback to alliance-based attribution if trajectory fails
+  fallback_to_alliance: true
+  # Possession radius in pixels
+  possession_radius_px: 150
+
+# Filters
+filters:
+  min_delta_points: 1
+  max_delta_points: 10
+  require_clock_known: false

@@ -20,10 +20,10 @@ pip install -r requirements.txt
 # - Official broadcast:     data/raw/<match_id>_broadcast.mp4
 
 # 3) Configure game rules & ROIs
-# Edit configs/2025.yaml (placeholder) and configs/cameras.example.json (homography anchors).
+# Edit configs/2026_rules.yaml and configs/cameras.example.json (homography anchors).
 
-# 4) Run pipeline (stub)
-python scripts/run_pipeline.py --match_id "hawaii2025_qm13"
+# 4) Run pipeline
+python scripts/run_pipeline.py --match_id "hawaii2026_qm13"
 
 # 5) Outputs
 # - events JSONL/CSV in outputs/events/
@@ -62,7 +62,7 @@ After producing `outputs/events/events.csv`, summarize per-team counts and inges
 
 ```bash
 # 1) Summarize events → team_summary.csv
-python scripts/summarize_events.py --events_csv outputs/events/events.csv --out_csv outputs/metrics/team_summary.csv --rules configs/2025_rules.yaml
+python scripts/summarize_events.py --events_csv outputs/events/events.csv --out_csv outputs/metrics/team_summary.csv --rules configs/2026_rules.yaml
 
 # 2) Ingest into DB (creates outputs/db/metrics.sqlite if missing)
 python scripts/ingest_team_summary.py --match_id <match_id> --video data/raw/<match_id>_broadcast.mp4 --summary_csv outputs/metrics/team_summary.csv --db outputs/db/metrics.sqlite

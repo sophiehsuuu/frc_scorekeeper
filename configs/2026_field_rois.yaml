@@ -1,0 +1,145 @@
+# 2026 REBUILT Field ROIs
+# Field size: 16.54m x 8.07m (651.2in x 317.7in)
+# Coordinates are in field meters
+coords_mode: field_meters
+field_size_m:
+  x: 16.54
+  y: 8.07
+
+# Camera configuration - update with your homography
+camera:
+  layout: rebuilt_2026
+  view: main
+  frame_size:
+  - 1920
+  - 1080
+  video_rect:  # Crop area of the video showing the field [x, y, w, h]
+  - 0
+  - 0
+  - 1920
+  - 1080
+  # Homography matrix (pixel -> field meters)
+  # Use scripts/homography_clicker.py to compute this for your camera setup
+  homography:
+  - - 0.01
+    - 0.0
+    - 0.0
+  - - 0.0
+    - -0.01
+    - 8.07
+  - - 0.0
+    - 0.0
+    - 1.0
+
+# ROIs per alliance
+# Use src/field/roi_polygon_clicker.py to define these polygons
+rois:
+  blue:
+    # HUB - single scoring zone for fuel balls
+    # Located on the red side of the field for blue alliance to score in
+    hub:
+      polygons:
+      - - - 14.0   # Example coordinates - replace with actual
+          - 3.5
+        - - 15.0
+          - 3.5
+        - - 15.0
+          - 4.5
+        - - 14.0
+          - 4.5
+    
+    # OUTPOST - human player feeding station (not a scoring zone)
+    outpost:
+      polygons:
+      - - - 0.0
+          - 0.0
+        - - 1.5
+          - 0.0
+        - - 1.5
+          - 2.0
+        - - 0.0
+          - 2.0
+    
+    # TOWER - climbing zone
+    tower:
+      polygons:
+      - - - 1.0
+          - 3.5
+        - - 2.5
+          - 3.5
+        - - 2.5
+          - 4.5
+        - - 1.0
+          - 4.5
+    
+    # Robot starting line
+    robot_starting_line:
+      polygons:
+      - - - 0.0
+          - 2.5
+        - - 3.0
+          - 2.5
+        - - 3.0
+          - 5.5
+        - - 0.0
+          - 5.5
+
+  red:
+    # HUB - single scoring zone for fuel balls
+    # Located on the blue side of the field for red alliance to score in
+    hub:
+      polygons:
+      - - - 1.5    # Example coordinates - replace with actual
+          - 3.5
+        - - 2.5
+          - 3.5
+        - - 2.5
+          - 4.5
+        - - 1.5
+          - 4.5
+    
+    # OUTPOST - human player feeding station (not a scoring zone)
+    outpost:
+      polygons:
+      - - - 15.0
+          - 6.0
+        - - 16.54
+          - 6.0
+        - - 16.54
+          - 8.07
+        - - 15.0
+          - 8.07
+    
+    # TOWER - climbing zone
+    tower:
+      polygons:
+      - - - 14.0
+          - 3.5
+        - - 15.5
+          - 3.5
+        - - 15.5
+          - 4.5
+        - - 14.0
+          - 4.5
+    
+    # Robot starting line
+    robot_starting_line:
+      polygons:
+      - - - 13.5
+          - 2.5
+        - - 16.54
+          - 2.5
+        - - 16.54
+          - 5.5
+        - - 13.5
+          - 5.5
+
+# Note: These are placeholder polygons!
+# Use the ROI labeling tool to define accurate polygons for your camera setup:
+#   python src/field/roi_polygon_clicker.py \
+#     --image your_field_screenshot.png \
+#     --cameras configs/cameras.json \
+#     --layout rebuilt_2026 \
+#     --roi_key hub \
+#     --alliance blue \
+#     --out configs/2026_field_rois.yaml

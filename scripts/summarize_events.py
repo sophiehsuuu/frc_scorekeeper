@@ -40,7 +40,7 @@ def main() -> None:
 	ap.add_argument("--events_csv", default=str(PROJECT_ROOT / "outputs" / "events" / "events.csv"))
 	ap.add_argument("--out_csv", default=str(PROJECT_ROOT / "outputs" / "metrics" / "team_summary.csv"))
 	ap.add_argument("--points", default="", help="Optional mapping string, e.g. 'SCORE_reef_L1_trough=2;SCORE_processor=1;SCORE_net=2'")
-	ap.add_argument("--rules", default=str(PROJECT_ROOT / "configs" / "2025_rules.yaml"), help="Rules file to infer default point values when --points not provided")
+	ap.add_argument("--rules", default=str(PROJECT_ROOT / "configs" / "2026_rules.yaml"), help="Rules file to infer default point values when --points not provided")
 	args = ap.parse_args()
 
 	points_map = parse_points_map(args.points)

@@ -26,7 +26,7 @@ def main() -> None:
 	import argparse
 	ap = argparse.ArgumentParser(description="Project track centers from image px to field meters using homography.")
 	ap.add_argument("--tracks_jsonl", required=True, help="Input tracks JSONL (from track_jsonl.py)")
-	ap.add_argument("--field_rois", default="frc_scorekeeper_starter/frc_scorekeeper_starter/configs/2025_field_rois.yaml")
+	ap.add_argument("--field_rois", default="frc_scorekeeper_starter/frc_scorekeeper_starter/configs/2026_field_rois.yaml")
 	default_out_jsonl = PROJECT_ROOT / "outputs" / "tracks" / "einstein1_tracks_field.jsonl"
 	default_out_csv = PROJECT_ROOT / "outputs" / "tracks" / "einstein1_tracks_field.csv"
 	ap.add_argument("--out_jsonl", default=str(default_out_jsonl))

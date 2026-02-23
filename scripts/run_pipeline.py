@@ -22,8 +22,8 @@ def main():
     ap.add_argument("--cameras", required=True, help="configs/cameras.json")
     ap.add_argument("--layout", required=True, help="layout key in cameras.json (e.g. einstein_reefscapes)")
     ap.add_argument("--view", default="top_fullfield", help="view key under layout (default: top_fullfield)")
-    ap.add_argument("--rois", required=True, help="configs/2025_field_rois.yaml")
-    ap.add_argument("--rules", required=True, help="configs/2025_rules.yaml")
+    ap.add_argument("--rois", required=True, help="configs/2026_field_rois.yaml")
+    ap.add_argument("--rules", required=True, help="configs/2026_rules.yaml")
     ap.add_argument("--ocr_csv", default="", help="(optional) OCR deltas CSV to reconcile")
 
     # Detection knobs

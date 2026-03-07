@@ -69,7 +69,8 @@ venv/
 # Pipeline outputs (generated artifacts, can be recomputed)
 outputs/
 raw/
-data/videos/
+data/
+runs/
 
 # Large intermediate analytics / debug exports
 *.jsonl

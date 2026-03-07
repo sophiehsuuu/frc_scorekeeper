@@ -1,217 +1,199 @@
+"""
+Summarize per-team and per-alliance scoring from events.csv (2026 REBUILT game).
+
+2026 events:
+  SCORE_hub         - fuel ball scored in HUB (auto=2pts, teleop=1pt)
+  tower_climb       - robot climbs tower at endgame (15pts)
+  leave_starting_line - robot leaves starting line in auto (3pts)
+"""
 import csv
+import json
 from pathlib import Path
-from typing import Dict, Tuple
-
+from typing import Dict
 import sys
+import io
 
-# import from src/
+if sys.platform == 'win32':
+	sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8', errors='replace')
+	sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8', errors='replace')
+
 THIS = Path(__file__).resolve()
 PROJECT_ROOT = THIS.parents[1]
 SRC_DIR = PROJECT_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
 	sys.path.insert(0, str(SRC_DIR))
 
-from utils.config import load_rules  # type: ignore  # noqa: E402
 
+EMPTY_STATS = lambda: {
+	"fuel_auto": 0.0,
+	"fuel_teleop": 0.0,
+	"tower_climb": 0.0,
+	"leave_line": 0.0,
+	"events": 0.0,
+	"score": 0.0,
+}
 
-def parse_points_map(s: str) -> Dict[str, float]:
-	"""
-	Parse a semicolon-separated mapping like:
-	'SCORE_reef_L1_trough=2;SCORE_reef_L2_branches=3;SCORE_reef_L3_branches=4;SCORE_reef_L4_branches=5;SCORE_processor=1;SCORE_net=2'
-	"""
-	out: Dict[str, float] = {}
-	for part in (s or "").split(";"):
-		part = part.strip()
-		if not part:
-			continue
-		if "=" not in part:
-			continue
-		k, v = part.split("=", 1)
-		try:
-			out[k.strip()] = float(v.strip())
-		except Exception:
-			pass
-	return out
+# Points per event (2026 rules)
+POINTS = {
+	"SCORE_hub_auto":  2.0,
+	"SCORE_hub":       1.0,   # teleop default
+	"tower_climb":    15.0,
+	"leave_starting_line": 3.0,
+}
+
+AUTO_END_S = 20.0
 
 
 def main() -> None:
 	import argparse
-	ap = argparse.ArgumentParser(description="Summarize per-team scoring counts (and optional points) from events.csv")
+	ap = argparse.ArgumentParser(description="Summarize per-team scoring from events.csv (2026 REBUILT)")
 	ap.add_argument("--events_csv", default=str(PROJECT_ROOT / "outputs" / "events" / "events.csv"))
 	ap.add_argument("--out_csv", default=str(PROJECT_ROOT / "outputs" / "metrics" / "team_summary.csv"))
-	ap.add_argument("--points", default="", help="Optional mapping string, e.g. 'SCORE_reef_L1_trough=2;SCORE_processor=1;SCORE_net=2'")
-	ap.add_argument("--rules", default=str(PROJECT_ROOT / "configs" / "2026_rules.yaml"), help="Rules file to infer default point values when --points not provided")
+	ap.add_argument("--match_id", default="", help="Match ID (e.g. week1final1). When set, only the 6 teams from outputs/identity/<match_id>_teams.json are included.")
+	ap.add_argument("--rules", default=str(PROJECT_ROOT / "configs" / "2026_rules.yaml"))
 	args = ap.parse_args()
-
-	points_map = parse_points_map(args.points)
-	if not points_map:
-		try:
-			rules = load_rules(Path(args.rules))
-			# Default to teleop base_points for summary
-			for so in rules.scoring_objects:
-				rk = str((so.get("roi_key") or "")).strip()
-				bp = so.get("base_points") or {}
-				teleop_pts = float(bp.get("teleop") or 0.0)
-				ev = ""
-				if rk == "processor_opening":
-					ev = "SCORE_processor"
-				elif rk == "net_perimeter":
-					ev = "SCORE_net"
-				elif rk:
-					ev = f"SCORE_{rk}"
-				if ev:
-					points_map.setdefault(ev, teleop_pts)
-		except Exception:
-			points_map = points_map or {}
-
-	# Final safety fallback if rules could not be read
-	if not points_map:
-		points_map = {
-			"SCORE_reef_L1_trough": 2.0,
-			"SCORE_reef_L2_branches": 3.0,
-			"SCORE_reef_L3_branches": 4.0,
-			"SCORE_reef_L4_branches": 5.0,
-			"SCORE_processor": 6.0,
-			"SCORE_net": 4.0,
-		}
-
-	def derived_points(ev: str) -> float:
-		# Heuristic mapping by event name if not in points_map
-		if ev == "SCORE_processor":
-			return 6.0
-		if ev == "SCORE_net":
-			return 4.0
-		if ev.startswith("SCORE_reef_L"):
-			if "_L1_" in ev:
-				return 2.0
-			if "_L2_" in ev:
-				return 3.0
-			if "_L3_" in ev:
-				return 4.0
-			if "_L4_" in ev:
-				return 5.0
-		return 0.0
 
 	in_path = Path(args.events_csv)
 	out_path = Path(args.out_csv)
 	out_path.parent.mkdir(parents=True, exist_ok=True)
 
-	# team -> stats
+	# Per-team and per-alliance stats
 	stats: Dict[str, Dict[str, float]] = {}
-	# track most recent alliance seen for team
 	team_alliance: Dict[str, str] = {}
-	# alliance totals (include events even when team missing)
 	alliance_stats: Dict[str, Dict[str, float]] = {
-		"blue": {"coral_L1":0.0,"coral_L2":0.0,"coral_L3":0.0,"coral_L4":0.0,"algae_processor":0.0,"algae_net":0.0,"events":0.0,"score":0.0},
-		"red": {"coral_L1":0.0,"coral_L2":0.0,"coral_L3":0.0,"coral_L4":0.0,"algae_processor":0.0,"algae_net":0.0,"events":0.0,"score":0.0},
+		"blue": EMPTY_STATS(),
+		"red":  EMPTY_STATS(),
 	}
 
-	# Pre-populate all 6 teams from binding so they appear even with zero events
-	bind_path = PROJECT_ROOT / "outputs" / "identity" / "team_binding.json"
-	if bind_path.exists():
-		try:
-			import json as _json  # local alias to avoid shadow with csv
-			tb = _json.loads(bind_path.read_text(encoding="utf-8"))
-			for ally in ("blue","red"):
-				for _, team_num in (tb.get(ally) or {}).items():
-					team = str(team_num)
-					team_alliance[team] = ally
-					if team not in stats:
-						stats[team] = {
-							"coral_L1": 0.0, "coral_L2": 0.0, "coral_L3": 0.0, "coral_L4": 0.0,
-							"algae_processor": 0.0, "algae_net": 0.0,
-							"events": 0.0, "score": 0.0
-						}
-		except Exception:
-			pass
+	identity_dir = PROJECT_ROOT / "outputs" / "identity"
+
+	# When --match_id is set: use only that match's lineup (6 teams). Otherwise: use team_binding + lineup file.
+	if args.match_id.strip():
+		lineup_path = identity_dir / f"{args.match_id.strip()}_teams.json"
+		if lineup_path.exists():
+			try:
+				lineup = json.loads(lineup_path.read_text(encoding="utf-8"))
+				for ally in ("blue", "red"):
+					for team_num in (lineup.get(ally) or []):
+						team = str(team_num)
+						team_alliance[team] = ally
+						if team not in stats:
+							stats[team] = EMPTY_STATS()
+			except Exception:
+				pass
+		# If no lineup file, leave stats empty (only alliance rows will be written)
+	else:
+		# Pre-populate from team binding if it exists
+		bind_path = identity_dir / "team_binding.json"
+		if bind_path.exists():
+			try:
+				tb = json.loads(bind_path.read_text(encoding="utf-8"))
+				for ally in ("blue", "red"):
+					for _, team_num in (tb.get(ally) or {}).items():
+						team = str(team_num)
+						team_alliance[team] = ally
+						if team not in stats:
+							stats[team] = EMPTY_STATS()
+			except Exception:
+				pass
+		# Also pre-populate from lineup file if it exists
+		lineup_path = identity_dir / "week0final1_teams.json"
+		if not lineup_path.exists():
+			for f in identity_dir.glob("*_teams.json"):
+				lineup_path = f
+				break
+		if lineup_path.exists():
+			try:
+				lineup = json.loads(lineup_path.read_text(encoding="utf-8"))
+				for ally in ("blue", "red"):
+					for team_num in (lineup.get(ally) or []):
+						team = str(team_num)
+						team_alliance[team] = ally
+						if team not in stats:
+							stats[team] = EMPTY_STATS()
+			except Exception:
+				pass
 
 	with open(in_path, "r", encoding="utf-8") as f:
 		reader = csv.DictReader(f)
 		for row in reader:
-			team = (row.get("team") or "").strip()
+			team    = (row.get("team")     or "").strip()
 			alliance = (row.get("alliance") or "").strip()
+			event   = (row.get("event")    or "").strip()
+			detail  = (row.get("detail")   or "").strip()
+
+			# Try to get timestamp from frame (rough: frame/30 * fps estimate)
+			# Events CSV may have a 'timestamp' column if builder added it
+			t_s = None
+			if "timestamp" in row:
+				try:
+					t_s = float(row["timestamp"])
+				except Exception:
+					pass
+
 			if team and alliance:
 				team_alliance[team] = alliance
-			event = (row.get("event") or "").strip()
 
-			if team:
-				ts = stats.setdefault(team, {
-					"coral_L1": 0.0, "coral_L2": 0.0, "coral_L3": 0.0, "coral_L4": 0.0,
-					"algae_processor": 0.0, "algae_net": 0.0,
-					"events": 0.0, "score": 0.0
-				})
-			else:
-				ts = None  # teamless; will count in alliance only
+			ts = stats.setdefault(team, EMPTY_STATS()) if team else None
 
-			# classify
-			if event == "SCORE_reef_L1_trough":
-				if ts is not None: ts["coral_L1"] += 1
-				if alliance in alliance_stats: alliance_stats[alliance]["coral_L1"] += 1
-			elif event == "SCORE_reef_L2_branches":
-				if ts is not None: ts["coral_L2"] += 1
-				if alliance in alliance_stats: alliance_stats[alliance]["coral_L2"] += 1
-			elif event == "SCORE_reef_L3_branches":
-				if ts is not None: ts["coral_L3"] += 1
-				if alliance in alliance_stats: alliance_stats[alliance]["coral_L3"] += 1
-			elif event == "SCORE_reef_L4_branches":
-				if ts is not None: ts["coral_L4"] += 1
-				if alliance in alliance_stats: alliance_stats[alliance]["coral_L4"] += 1
-			elif event == "SCORE_processor":
-				if ts is not None: ts["algae_processor"] += 1
-				if alliance in alliance_stats: alliance_stats[alliance]["algae_processor"] += 1
-			elif event == "SCORE_net":
-				if ts is not None: ts["algae_net"] += 1
-				if alliance in alliance_stats: alliance_stats[alliance]["algae_net"] += 1
+			if event == "SCORE_hub":
+				is_auto = (t_s is not None and t_s <= AUTO_END_S)
+				pts = POINTS["SCORE_hub_auto"] if is_auto else POINTS["SCORE_hub"]
+				fuel_key = "fuel_auto" if is_auto else "fuel_teleop"
+				if ts is not None:
+					ts[fuel_key] += 1
+					ts["score"]  += pts
+				if alliance in alliance_stats:
+					alliance_stats[alliance][fuel_key] += 1
+					alliance_stats[alliance]["score"]  += pts
 
-			if ts is not None: ts["events"] += 1
-			if alliance in alliance_stats: alliance_stats[alliance]["events"] += 1
-			pts = points_map.get(event, derived_points(event))
-			if pts:
-				if ts is not None: ts["score"] += pts
-				if alliance in alliance_stats: alliance_stats[alliance]["score"] += pts
+			elif event == "tower_climb":
+				pts = POINTS["tower_climb"]
+				if ts is not None:
+					ts["tower_climb"] += 1
+					ts["score"]       += pts
+				if alliance in alliance_stats:
+					alliance_stats[alliance]["tower_climb"] += 1
+					alliance_stats[alliance]["score"]       += pts
+
+			elif event == "leave_starting_line":
+				pts = POINTS["leave_starting_line"]
+				if ts is not None:
+					ts["leave_line"] += 1
+					ts["score"]      += pts
+				if alliance in alliance_stats:
+					alliance_stats[alliance]["leave_line"] += 1
+					alliance_stats[alliance]["score"]      += pts
+
+			if ts is not None:
+				ts["events"] += 1
+			if alliance in alliance_stats:
+				alliance_stats[alliance]["events"] += 1
+
+	COLS = ["team", "alliance", "fuel_auto", "fuel_teleop", "total_fuel",
+	        "tower_climb", "leave_line", "events", "score"]
 
 	with open(out_path, "w", encoding="utf-8", newline="") as f_out:
 		w = csv.writer(f_out)
-		w.writerow([
-			"team", "alliance",
-			"coral_L1", "coral_L2", "coral_L3", "coral_L4",
-			"algae_processor", "algae_net",
-			"total_coral", "total_algae", "events", "score"
-		])
-		# If score is still zero but counts exist, derive from counts as a last resort
-		def score_from_counts(ts: Dict[str, float]) -> float:
-			return (
-				2.0 * ts["coral_L1"]
-				+ 3.0 * ts["coral_L2"]
-				+ 4.0 * ts["coral_L3"]
-				+ 5.0 * ts["coral_L4"]
-				+ 6.0 * ts["algae_processor"]
-				+ 4.0 * ts["algae_net"]
-			)
+		w.writerow(COLS)
 
 		for team, ts in sorted(stats.items(), key=lambda kv: kv[0]):
-			total_coral = ts["coral_L1"] + ts["coral_L2"] + ts["coral_L3"] + ts["coral_L4"]
-			total_algae = ts["algae_processor"] + ts["algae_net"]
-			if ts["score"] == 0.0 and (total_coral > 0 or total_algae > 0):
-				ts["score"] = score_from_counts(ts)
+			total_fuel = ts["fuel_auto"] + ts["fuel_teleop"]
 			w.writerow([
 				team, team_alliance.get(team, ""),
-				int(ts["coral_L1"]), int(ts["coral_L2"]), int(ts["coral_L3"]), int(ts["coral_L4"]),
-				int(ts["algae_processor"]), int(ts["algae_net"]),
-				int(total_coral), int(total_algae), int(ts["events"]), int(ts["score"]),
+				int(ts["fuel_auto"]), int(ts["fuel_teleop"]), int(total_fuel),
+				int(ts["tower_climb"]), int(ts["leave_line"]),
+				int(ts["events"]), int(ts["score"]),
 			])
-		# Add alliance totals rows
-		for ally in ("blue","red"):
+
+		for ally in ("blue", "red"):
 			ts = alliance_stats[ally]
-			total_coral = ts["coral_L1"] + ts["coral_L2"] + ts["coral_L3"] + ts["coral_L4"]
-			total_algae = ts["algae_processor"] + ts["algae_net"]
-			if ts["score"] == 0.0 and (total_coral > 0 or total_algae > 0):
-				ts["score"] = score_from_counts(ts)
+			total_fuel = ts["fuel_auto"] + ts["fuel_teleop"]
 			w.writerow([
 				f"ALLIANCE_{ally.upper()}", ally,
-				int(ts["coral_L1"]), int(ts["coral_L2"]), int(ts["coral_L3"]), int(ts["coral_L4"]),
-				int(ts["algae_processor"]), int(ts["algae_net"]),
-				int(total_coral), int(total_algae), int(ts["events"]), int(ts["score"]),
+				int(ts["fuel_auto"]), int(ts["fuel_teleop"]), int(total_fuel),
+				int(ts["tower_climb"]), int(ts["leave_line"]),
+				int(ts["events"]), int(ts["score"]),
 			])
 
 	print(f"[OK] wrote {out_path}")
@@ -219,5 +201,3 @@ def main() -> None:
 
 if __name__ == "__main__":
 	main()
-
-

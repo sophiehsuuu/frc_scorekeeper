@@ -1,0 +1,8 @@
+{
+  "anchors": [
+    {"prompt": "Click: TOP-LEFT corner of the field (back wall, left side)", "x": 0.0, "y": 8.07},
+    {"prompt": "Click: TOP-RIGHT corner of the field (back wall, right side)", "x": 16.54, "y": 8.07},
+    {"prompt": "Click: LEFT field boundary - the lowest point you can see on the LEFT edge of the field", "x": 0.0, "y": 4.0},
+    {"prompt": "Click: RIGHT field boundary - the lowest point you can see on the RIGHT edge of the field", "x": 16.54, "y": 4.0}
+  ]
+}

@@ -1,6 +1,10 @@
 time_mode: "elapsed"   # "elapsed" (s since match start) or "remaining"
 transition_gap_s: 0    # no gap - AUTO flows directly into teleop
 
+# Set to "both" to count BOTH hubs active during all teleop (no shift rule). Use if your league
+# does not use the auto-winner shift rule, or to match higher event counts (e.g. week0-style).
+hub_teleop_override: "both"
+
 # === Config file for field polygons (blue/red HUBs) ===
 rois_file: configs/2026_field_rois.yaml
 camera:

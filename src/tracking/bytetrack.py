@@ -1,8 +1,14 @@
 from __future__ import annotations
 
+import sys
+import io
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 import numpy as np
+
+if sys.platform == 'win32':
+	sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8', errors='replace')
+	sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8', errors='replace')
 
 
 def iou_xyxy(a: Tuple[int, int, int, int], b: Tuple[int, int, int, int]) -> float:
@@ -97,23 +103,28 @@ class KalmanFilter2D:
 		return (float(self.x[0]), float(self.x[1]))
 
 
-# Default tracking parameters for different object classes
+# Default tracking parameters for different object classes.
+# Robot params are tuned for FRC: robots can occlude for ~3-4 s (90-120 frames at 30fps),
+# move fast (up to 6 m/s), and there are only 6 per match.
+# Fuel params use Kalman prediction since balls move quickly and predictably.
 CLASS_PARAMS = {
 	"robot": {
-		"iou_thresh": 0.3,
-		"max_age": 30,
-		"persist_age": 90,
-		"reattach_iou": 0.2,
-		"reattach_radius_px": 150,
+		"iou_thresh": 0.2,           # permissive IoU so partial overlaps still match
+		"max_age": 90,               # ~3 s at 30 fps before moving to lost pool
+		"persist_age": 200,          # ~6.5 s in lost pool (survives under-field crossing)
+		"reattach_iou": 0.1,         # very permissive for reattach after occlusion
+		"reattach_radius_px": 250,   # ~1/4 frame width; generous for fast robots
 		"use_kalman": False,
+		"min_hits": 3,               # require 3 consecutive hits before output (reduces ghosts)
 	},
 	"fuel": {
-		"iou_thresh": 0.2,  # Lower threshold for fast-moving balls
-		"max_age": 45,  # Longer before marking as lost
-		"persist_age": 180,  # Much longer persistence for occlusions
-		"reattach_iou": 0.15,  # More lenient reattachment
-		"reattach_radius_px": 350,  # Larger radius for fast movement
-		"use_kalman": True,  # Use Kalman filter for motion prediction
+		"iou_thresh": 0.2,
+		"max_age": 45,
+		"persist_age": 180,
+		"reattach_iou": 0.15,
+		"reattach_radius_px": 350,
+		"use_kalman": True,
+		"min_hits": 1,               # fuel balls appear/disappear quickly; output immediately
 	},
 }
 
@@ -131,6 +142,17 @@ class Track:
 	# Velocity tracking for trajectory analysis
 	velocity: Tuple[float, float] = (0.0, 0.0)  # (vx, vy) in pixels/frame
 	kalman: Optional[KalmanFilter2D] = None
+	# Sticky team assignment state
+	team_scores: Dict[str, float] = field(default_factory=dict)
+	locked_team: Optional[str] = None
+	team_locked_at_frame: Optional[int] = None
+	last_seen_frame: int = 0
+	hits: int = 0  # number of successful assignments
+	# Pending team switch state for hysteresis (only flip after sustained evidence)
+	pending_switch_team: Optional[str] = None
+	pending_switch_frames: int = 0
+	# Optional ReID appearance descriptor (e.g., 1D embedding vector)
+	embedding: Optional[np.ndarray] = None
 	
 	def get_center(self) -> Tuple[float, float]:
 		"""Return center of bounding box."""
@@ -143,47 +165,76 @@ class Tracker:
 	IOU-based tracker (ByteTrack-like assignment) with class-specific parameters
 	and optional Kalman filtering for fast objects like fuel balls.
 	"""
+	# Sentinel used to detect "caller passed the Python default, so use CLASS_PARAMS"
+	_UNSET_INT = -999
+	_UNSET_FLOAT = -999.0
+
 	def __init__(
 		self,
-		iou_thresh: float = 0.3,
-		max_age: int = 30,
+		iou_thresh: float = _UNSET_FLOAT,
+		max_age: int = _UNSET_INT,
 		min_conf: float = 0.2,
-		persist_age: int = 90,
-		reattach_iou: float = 0.2,
-		reattach_radius_px: int = 150,
+		persist_age: int = _UNSET_INT,
+		reattach_iou: float = _UNSET_FLOAT,
+		reattach_radius_px: int = _UNSET_INT,
 		cls_name: str = "robot",
 		use_kalman: bool = False,
+		min_hits: int = _UNSET_INT,
+		match_thresh: float = 0.0,
+		# Team locking parameters (plan section 6: need several OCR readings before lock)
+		team_lock_thresh: float = 4.0,   # sum of team_conf readings needed to lock
+		team_ratio_thresh: float = 2.0,  # best/second-best ratio required
+		team_switch_margin: float = 2.0, # challenger must beat locked score by this much
+		team_pending_frames: int = 10,   # frames a challenger must stay best before switch
+		team_match_bonus: float = 0.1,
+		team_mismatch_penalty: float = 0.05,
+		# ReID weighting
+		reid_weight: float = 0.2,
 	):
-		# Get class-specific defaults, then override with explicit params
+		"""
+		Create a tracker.  All numeric params default to class-specific values from
+		CLASS_PARAMS when left at their sentinel (_UNSET_*), so you normally only
+		need to pass cls_name and min_conf.
+		"""
 		defaults = CLASS_PARAMS.get(cls_name.lower(), CLASS_PARAMS["robot"])
-		
-		self.iou_thresh = iou_thresh if iou_thresh != 0.3 else defaults["iou_thresh"]
-		self.max_age = max_age if max_age != 30 else defaults["max_age"]
-		self.min_conf = min_conf
-		self.persist_age = persist_age if persist_age != 90 else defaults["persist_age"]
-		self.reattach_iou = reattach_iou if reattach_iou != 0.2 else defaults["reattach_iou"]
-		self.reattach_radius_px = reattach_radius_px if reattach_radius_px != 150 else defaults["reattach_radius_px"]
-		self.use_kalman = use_kalman or defaults.get("use_kalman", False)
-		self.cls_name = cls_name
-		
+
+		def _fi(val: float, key: str) -> float:
+			return float(defaults[key]) if val == self._UNSET_FLOAT else float(val)
+
+		def _ii(val: int, key: str) -> int:
+			return int(defaults[key]) if val == self._UNSET_INT else int(val)
+
+		self.iou_thresh        = _fi(iou_thresh,        "iou_thresh")
+		self.max_age           = _ii(max_age,            "max_age")
+		self.min_conf          = float(min_conf)
+		self.persist_age       = _ii(persist_age,        "persist_age")
+		self.reattach_iou      = _fi(reattach_iou,       "reattach_iou")
+		self.reattach_radius_px= _ii(reattach_radius_px, "reattach_radius_px")
+		self.use_kalman        = use_kalman or bool(defaults.get("use_kalman", False))
+		self.min_hits          = max(1, _ii(min_hits,    "min_hits"))
+		self.match_thresh      = float(match_thresh)
+		self.team_lock_thresh  = float(team_lock_thresh)
+		self.team_ratio_thresh = float(team_ratio_thresh)
+		self.team_switch_margin= float(team_switch_margin)
+		self.team_match_bonus  = float(team_match_bonus)
+		self.team_mismatch_penalty = float(team_mismatch_penalty)
+		self.reid_weight       = float(reid_weight)
+		self.team_pending_frames = int(max(1, team_pending_frames))
+		self.cls_name          = cls_name
+
 		self.tracks: Dict[int, Track] = {}
 		self.lost: Dict[int, Track] = {}
 		self._next_id = 1
+		self._frame_idx = 0
 
 	@classmethod
-	def for_class(cls, cls_name: str, min_conf: float = 0.2) -> "Tracker":
-		"""Factory method to create tracker with class-specific parameters."""
-		params = CLASS_PARAMS.get(cls_name.lower(), CLASS_PARAMS["robot"])
-		return cls(
-			iou_thresh=params["iou_thresh"],
-			max_age=params["max_age"],
-			min_conf=min_conf,
-			persist_age=params["persist_age"],
-			reattach_iou=params["reattach_iou"],
-			reattach_radius_px=params["reattach_radius_px"],
-			cls_name=cls_name,
-			use_kalman=params.get("use_kalman", False),
-		)
+	def for_class(cls, cls_name: str, min_conf: float = 0.2, **kwargs) -> "Tracker":
+		"""
+		Create a tracker with class-specific defaults from CLASS_PARAMS.
+
+		Any keyword argument accepted by __init__ can be passed to override a default.
+		"""
+		return cls(cls_name=cls_name, min_conf=min_conf, **kwargs)
 
 	def _center(self, xyxy: Tuple[int, int, int, int]) -> Tuple[float, float]:
 		x1, y1, x2, y2 = xyxy
@@ -213,12 +264,148 @@ class Tracker:
 			cx, cy = self._center(tr.xyxy)
 			vx, vy = tr.velocity
 			return (cx + vx, cy + vy)
+	
+	def _extract_team(self, det: Dict) -> Tuple[Optional[str], float]:
+		"""
+		Extract team reading from a detection.
+		By convention we look for det['team_id'] and det['team_conf'].
+		If you have your own OCR head, populate those fields before calling update().
+		"""
+		team_id = det.get("team_id")
+		if team_id is None:
+			return (None, 0.0)
+		try:
+			conf = float(det.get("team_conf", 0.0))
+		except Exception:
+			conf = 0.0
+		if conf <= 0.0:
+			return (None, 0.0)
+		return (str(team_id), conf)
+	
+	def _update_team_state(self, tr: Track, det: Dict, frame_idx: int) -> None:
+		"""
+		Sticky team assignment with hysteresis:
+		- Accumulate scores per team_id over time.
+		- Lock when best >= team_lock_thresh and best/second_best >= team_ratio_thresh.
+		- After lock, only switch if a new team beats locked by team_switch_margin
+		  for several consecutive frames (never un-label lightly).
+		"""
+		team_id, conf = self._extract_team(det)
+		if team_id is None or conf <= 0.0:
+			tr.last_seen_frame = frame_idx
+			return
+		
+		scores = tr.team_scores
+		scores[team_id] = scores.get(team_id, 0.0) + conf
+		
+		# Evaluate best and second-best
+		best_team = None
+		best_score = 0.0
+		second_score = 0.0
+		for t, s in scores.items():
+			if s > best_score:
+				second_score = best_score
+				best_score = s
+				best_team = t
+			elif s > second_score:
+				second_score = s
+		
+		if tr.locked_team is None:
+			if best_team is not None and best_score >= self.team_lock_thresh:
+				if second_score <= 0.0 or best_score / max(second_score, 1e-6) >= self.team_ratio_thresh:
+					tr.locked_team = best_team
+					tr.team_locked_at_frame = frame_idx
+					tr.pending_switch_team = None
+					tr.pending_switch_frames = 0
+		else:
+			locked = tr.locked_team
+			locked_score = scores.get(locked, 0.0)
+			# If best team agrees with locked, reset pending switch
+			if best_team is None or best_team == locked:
+				tr.pending_switch_team = None
+				tr.pending_switch_frames = 0
+			else:
+				# Candidate wants to switch away from locked; require sustained evidence
+				if tr.pending_switch_team == best_team:
+					tr.pending_switch_frames += 1
+				else:
+					tr.pending_switch_team = best_team
+					tr.pending_switch_frames = 1
+				
+				if (
+					tr.pending_switch_frames >= self.team_pending_frames
+					and best_score >= locked_score + self.team_switch_margin
+				):
+					tr.locked_team = best_team
+					tr.team_locked_at_frame = frame_idx
+					tr.pending_switch_team = None
+					tr.pending_switch_frames = 0
+		
+		tr.last_seen_frame = frame_idx
+	
+	def _update_embedding(self, tr: Track, det: Dict, alpha: float = 0.2) -> None:
+		"""
+		Optional ReID appearance update. If det['embedding'] is provided (1D array-like),
+		keep an exponential moving average per track.
+		"""
+		emb = det.get("embedding")
+		if emb is None:
+			return
+		try:
+			emb_arr = np.asarray(emb, dtype=np.float32).reshape(-1)
+		except Exception:
+			return
+		if tr.embedding is None:
+			tr.embedding = emb_arr
+		else:
+			tr.embedding = (1.0 - alpha) * tr.embedding + alpha * emb_arr
+	
+	def _cosine_sim(self, a: Optional[np.ndarray], b: Optional[np.ndarray]) -> float:
+		if a is None or b is None:
+			return 0.0
+		na = float(np.linalg.norm(a))
+		nb = float(np.linalg.norm(b))
+		if na <= 0.0 or nb <= 0.0:
+			return 0.0
+		return float(np.dot(a, b) / (na * nb))
+	
+	def update(self, detections: List[Dict], frame_idx: Optional[int] = None) -> List[Track]:
+		"""
+		Update the tracker with detections from the current frame.
 
-	def update(self, detections: List[Dict]) -> List[Track]:
+		Parameters
+		----------
+		detections : list of dict
+		    Each dict follows this schema (extra keys are silently ignored):
+
+		    Required
+		    --------
+		    "xyxy"     : [x1, y1, x2, y2]   int pixels
+		    "conf"     : float               YOLO detection confidence [0, 1]
+		    "cls_name" : str                 "robot" | "FUEL"
+
+		    Optional (for sticky team assignment + ReID)
+		    -----------------------------------------------
+		    "team_id"   : str | None   Team number string, e.g. "6328".
+		                               Populated by ocr_stub.read_team_from_crop().
+		    "team_conf" : float        OCR confidence [0, 1].  0 is ignored.
+		    "embedding" : list | None  1-D ReID appearance vector.
+		                               Populated by ocr_stub.embed_crop().
+
+		frame_idx : int | None
+		    Explicit frame index; if None the internal counter is incremented.
+
+		Returns
+		-------
+		List[Track]  Active, confirmed tracks (hits >= min_hits).
 		"""
-		detections: list of {xyxy:[x1,y1,x2,y2], conf:float, cls_name:str}
-		Returns active tracks after assignment.
-		"""
+		# Advance internal frame counter (or use explicit index)
+		if frame_idx is None:
+			self._frame_idx += 1
+		else:
+			self._frame_idx = int(frame_idx)
+		cur_frame = self._frame_idx
+		
 		dets = [d for d in detections if d.get("conf", 0.0) >= self.min_conf]
 
 		# Mark all tracks as not updated and predict positions for Kalman tracks
@@ -233,19 +420,45 @@ class Tracker:
 		used_det_idx: set[int] = set()
 
 		for det_idx, det in enumerate(dets):
+			best_score = -1e9
 			best_iou = 0.0
 			best_tr_id: Optional[int] = None
 			dxy = tuple(map(int, det["xyxy"]))  # type: ignore
-
+			
 			for tr_id, tr in self.tracks.items():
 				if tr_id in assigned_tr_ids:
 					continue
 				iou = iou_xyxy(tr.xyxy, dxy)  # type: ignore
-				if iou > best_iou:
+				score = iou
+				
+				# Team consistency bonus / penalty
+				d_team, _ = self._extract_team(det)
+				if tr.locked_team is not None and d_team is not None:
+					if d_team == tr.locked_team:
+						score += self.team_match_bonus
+					else:
+						score -= self.team_mismatch_penalty
+				
+				# Optional appearance similarity
+				emb = det.get("embedding")
+				if emb is not None and self.reid_weight != 0.0:
+					try:
+						emb_arr = np.asarray(emb, dtype=np.float32).reshape(-1)
+					except Exception:
+						emb_arr = None
+					if emb_arr is not None:
+						score += self.reid_weight * self._cosine_sim(tr.embedding, emb_arr)
+				
+				if score > best_score:
+					best_score = score
 					best_iou = iou
 					best_tr_id = tr_id
-
-			if best_tr_id is not None and best_iou >= self.iou_thresh:
+			
+			if (
+				best_tr_id is not None
+				and best_iou >= self.iou_thresh
+				and best_score >= self.match_thresh
+			):
 				# Update existing track
 				tr = self.tracks[best_tr_id]
 				self._update_track_velocity(tr, dxy)  # type: ignore
@@ -253,7 +466,10 @@ class Tracker:
 				tr.conf = float(det.get("conf", tr.conf))
 				tr.cls_name = str(det.get("cls_name", tr.cls_name))
 				tr.time_since_update = 0
+				tr.hits += 1
 				tr.history.append(dxy)  # type: ignore
+				self._update_team_state(tr, det, cur_frame)
+				self._update_embedding(tr, det)
 				assigned_tr_ids.add(best_tr_id)
 				used_det_idx.add(det_idx)
 
@@ -285,11 +501,30 @@ class Tracker:
 				if iou >= self.reattach_iou or dr <= float(self.reattach_radius_px):
 					# score: prefer higher IOU, then closer distance
 					score = iou - 0.0001 * dr
+					
+					# Team consistency bonus / penalty
+					d_team, _ = self._extract_team(det)
+					if ltr.locked_team is not None and d_team is not None:
+						if d_team == ltr.locked_team:
+							score += self.team_match_bonus
+						else:
+							score -= self.team_mismatch_penalty
+					
+					# Optional appearance similarity
+					emb = det.get("embedding")
+					if emb is not None and self.reid_weight != 0.0:
+						try:
+							emb_arr = np.asarray(emb, dtype=np.float32).reshape(-1)
+						except Exception:
+							emb_arr = None
+						if emb_arr is not None:
+							score += self.reid_weight * self._cosine_sim(ltr.embedding, emb_arr)
+					
 					if score > best_score:
 						best_score = score
 						best_lost_id = lost_id
 
-			if best_lost_id is not None:
+			if best_lost_id is not None and best_score >= self.match_thresh:
 				# resurrect lost track with same ID
 				tr = self.lost.pop(best_lost_id)
 				self._update_track_velocity(tr, dxy)  # type: ignore
@@ -298,7 +533,10 @@ class Tracker:
 				tr.cls_name = str(det.get("cls_name", tr.cls_name))
 				tr.time_since_update = 0
 				tr.lost_frames = 0
+				tr.hits += 1
 				tr.history.append(dxy)  # type: ignore
+				self._update_team_state(tr, det, cur_frame)
+				self._update_embedding(tr, det)
 				self.tracks[best_lost_id] = tr
 				assigned_tr_ids.add(best_lost_id)
 				used_det_idx.add(det_idx)
@@ -318,7 +556,7 @@ class Tracker:
 				cx, cy = self._center(dxy)  # type: ignore
 				kalman.init(cx, cy)
 			
-			self.tracks[tr_id] = Track(
+			new_tr = Track(
 				id=tr_id,
 				xyxy=dxy,  # type: ignore
 				conf=float(det.get("conf", 0.0)),
@@ -328,6 +566,10 @@ class Tracker:
 				history=[dxy],  # type: ignore
 				kalman=kalman,
 			)
+			new_tr.hits = 1
+			self._update_team_state(new_tr, det, cur_frame)
+			self._update_embedding(new_tr, det)
+			self.tracks[tr_id] = new_tr
 
 		# Move stale active tracks to LOST
 		to_lost = [tr_id for tr_id, tr in self.tracks.items() if tr.time_since_update > self.max_age]
@@ -346,6 +588,110 @@ class Tracker:
 		for lost_id in drop_ids:
 			self.lost.pop(lost_id, None)
 
-		# Return active tracks
-		return list(self.tracks.values())
+		# Return active, sufficiently confirmed tracks
+		return [tr for tr in self.tracks.values() if tr.hits >= self.min_hits]
 
+
+# ============================================================================
+# CLI Interface
+# ============================================================================
+
+def main():
+	import argparse
+	import json
+	from pathlib import Path
+
+	parser = argparse.ArgumentParser(description="Run ByteTrack on detection JSONL")
+	parser.add_argument("--detections", required=True, help="Path to detection JSONL file")
+	parser.add_argument("--out", required=True, help="Path to output tracks JSONL file")
+	parser.add_argument("--iou_thresh", type=float, default=0.2,
+	                    help="IOU match threshold (default 0.2; robots partially occlude so keep low)")
+	parser.add_argument("--max_age", type=int, default=90,
+	                    help="Frames before active track moves to lost pool (default 90 = 3s @30fps)")
+	parser.add_argument("--persist_age", type=int, default=200,
+	                    help="Frames to keep a lost track alive for re-attachment (default 200 = ~6.5s @30fps)")
+	parser.add_argument("--min_conf", type=float, default=0.2, help="Minimum detection confidence")
+	parser.add_argument("--min_hits", type=int, default=3,
+	                    help="Consecutive hits before a track is emitted (default 3; reduces ghost IDs)")
+	parser.add_argument("--match_thresh", type=float, default=0.0,
+	                    help="Minimum combined association score to accept a match")
+	args = parser.parse_args()
+
+	# Create output directory if needed
+	out_path = Path(args.out)
+	out_path.parent.mkdir(parents=True, exist_ok=True)
+
+	# Create separate trackers; CLI flags override individual params.
+	# Robot tracker uses conservative FRC defaults; fuel uses its own CLASS_PARAMS.
+	robot_tracker = Tracker.for_class(
+		"robot", min_conf=args.min_conf,
+		iou_thresh=args.iou_thresh,
+		max_age=args.max_age,
+		persist_age=args.persist_age,
+		min_hits=max(1, args.min_hits),
+		match_thresh=args.match_thresh,
+	)
+	# Fuel tracker always uses its own optimised defaults; only min_conf overridden.
+	fuel_tracker = Tracker.for_class("fuel", min_conf=args.min_conf)
+
+	# Process detections
+	with open(args.detections, 'r', encoding='utf-8') as f_in:
+		with open(args.out, 'w', encoding='utf-8') as f_out:
+			frame_count = 0
+			for line in f_in:
+				frame_data = json.loads(line)
+				frame_num = frame_data["frame_num"]
+				frame_count += 1
+				if frame_count % 200 == 0:
+					print(f"  Tracking frame {frame_count}...", flush=True)
+				timestamp = frame_data["timestamp"]
+				detections = frame_data["detections"]
+
+				# Separate detections by class.
+				robot_dets = []
+				fuel_dets = []
+				for det in detections:
+					det_input = {
+						"xyxy": det.get("xyxy") or det["bbox"],
+						"conf": det["confidence"],
+						"cls_name": det["class_name"],
+						"team_id":   det.get("team_id"),
+						"team_conf": float(det.get("team_conf") or 0.0),
+						"embedding": det.get("embedding"),
+					}
+					if det["class_name"] == "robot":
+						robot_dets.append(det_input)
+					else:
+						fuel_dets.append(det_input)
+
+				# Track each class once per frame with all detections
+				robot_tracks = robot_tracker.update(robot_dets)
+				fuel_tracks = fuel_tracker.update(fuel_dets)
+				tracks = robot_tracks + fuel_tracks
+
+				# Write one line per frame (full track list)
+				tracks_output = []
+				for tr in tracks:
+					entry: dict = {
+						"id": tr.id,
+						"class_name": tr.cls_name,
+						"confidence": tr.conf,
+						"xyxy": list(tr.xyxy),
+						"center": [int((tr.xyxy[0] + tr.xyxy[2]) / 2), int((tr.xyxy[1] + tr.xyxy[3]) / 2)],
+						"hits": tr.hits,
+					}
+					if tr.locked_team is not None:
+						entry["locked_team"] = tr.locked_team
+					tracks_output.append(entry)
+				output_line = {
+					"frame": frame_num,
+					"timestamp": timestamp,
+					"tracks": tracks_output,
+				}
+				f_out.write(json.dumps(output_line) + "\n")
+
+	print(f"Tracks saved to: {args.out}")
+
+
+if __name__ == "__main__":
+	main()

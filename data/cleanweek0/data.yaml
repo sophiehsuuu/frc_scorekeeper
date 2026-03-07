@@ -1,0 +1,13 @@
+train: ../train/images
+val: ../valid/images
+test: ../test/images
+
+nc: 1
+names: ['fuel']
+
+roboflow:
+  workspace: blind-assistant-model
+  project: frc2026_fuel
+  version: 1
+  license: CC BY 4.0
+  url: https://universe.roboflow.com/blind-assistant-model/frc2026_fuel/dataset/1

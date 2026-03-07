@@ -4,17 +4,6 @@ __pycache__/
 *.py[cod]
 *.so
 
-# Virtual env
-.venv/
-env/
-venv/
-
-# Data & Models
-data/
-outputs/
-*.mp4
-*.avi
-*.mov
 
 # OS
 .DS_Store
@@ -72,3 +61,17 @@ scripts/**/tmp*/
 desktop.ini
 
 docs/
+
+# Local virtualenv
+.venv/
+venv/
+
+# Pipeline outputs (generated artifacts, can be recomputed)
+outputs/
+raw/
+data/videos/
+
+# Large intermediate analytics / debug exports
+*.jsonl
+*.npy
+*.pt.backup

@@ -106,8 +106,8 @@ def load_cameras_json(path: Path, layout: str, view: str) -> CameraInfo:
 def load_field_rois(path: Path) -> FieldROIs:
 	data = load_yaml(path)
 	coords_mode = _require(data, "coords_mode", f"{path}")
-	if coords_mode not in ("field_norm", "image_px"):
-		raise ConfigError(f"{path}: coords_mode must be 'field_norm' or 'image_px', got {coords_mode}")
+	if coords_mode not in ("field_norm", "image_px", "field_meters"):
+		raise ConfigError(f"{path}: coords_mode must be 'field_norm', 'image_px', or 'field_meters', got {coords_mode}")
 	fs = _require(data, "field_size_m", f"{path}.field_size_m")
 	field_size = (float(_require(fs, "x", f"{path}.field_size_m")), float(_require(fs, "y", f"{path}.field_size_m")))
 	cam = _require(data, "camera", f"{path}.camera")

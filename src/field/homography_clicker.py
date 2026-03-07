@@ -24,6 +24,9 @@ import numpy as np
 
 PIX_POINTS = []   # (x, y) in image/crop space
 
+# For display scaling: map window coords back to crop coords (set in main before loop)
+DISPLAY_TO_CROP = None  # (crop_w, crop_h, display_w, display_h) or None = no scaling
+
 DEFAULT_ANCHORS = [
     # (human_prompt, default_field_xy)
     ("Click #1: bottom-left field corner (top panel)", (0.00, 0.00)),
@@ -56,7 +59,18 @@ def draw_help(img, pts, next_msg=""):
 
 
 def on_mouse(event, x, y, flags, param):
-    if event == cv2.EVENT_LBUTTONDOWN:
+    global DISPLAY_TO_CROP
+    if event != cv2.EVENT_LBUTTONDOWN:
+        return
+    if DISPLAY_TO_CROP is not None:
+        crop_w, crop_h, display_w, display_h = DISPLAY_TO_CROP
+        # Map window/display coords back to full-resolution crop coords
+        cx = int(round(x * crop_w / max(1, display_w)))
+        cy = int(round(y * crop_h / max(1, display_h)))
+        cx = max(0, min(crop_w - 1, cx))
+        cy = max(0, min(crop_h - 1, cy))
+        PIX_POINTS.append((cx, cy))
+    else:
         PIX_POINTS.append((x, y))
 
 
@@ -171,8 +185,11 @@ def main():
     ap.add_argument("--anchor_json", default=None,
                     help="JSON file with anchors if --anchor_plan custom.")
     ap.add_argument("--out", default="configs/cameras.json")
+    ap.add_argument("--max_display", type=int, default=1400,
+                    help="Max width/height of display window (scale image to fit so full field is visible).")
     args = ap.parse_args()
 
+    global DISPLAY_TO_CROP
     anchors = load_anchor_plan(args)  # [(prompt, (x,y)), ...]
 
     img0 = cv2.imread(args.image)
@@ -187,8 +204,26 @@ def main():
     crop = img0[y:y+h, x:x+w].copy()
     frame_size = [W_img, H_img]
 
-    cv2.namedWindow("click anchors")
+    crop_h, crop_w = crop.shape[:2]
+    max_d = args.max_display
+    if crop_w > max_d or crop_h > max_d:
+        scale = min(max_d / crop_w, max_d / crop_h)
+        display_w = int(round(crop_w * scale))
+        display_h = int(round(crop_h * scale))
+        display_img = cv2.resize(crop, (display_w, display_h), interpolation=cv2.INTER_AREA)
+        DISPLAY_TO_CROP = (crop_w, crop_h, display_w, display_h)
+        print(f"Display scaled to {display_w}x{display_h} (crop {crop_w}x{crop_h}) so full image fits in window.")
+    else:
+        display_w, display_h = crop_w, crop_h
+        display_img = crop.copy()
+        DISPLAY_TO_CROP = (crop_w, crop_h, display_w, display_h)
+
+    cv2.namedWindow("click anchors", cv2.WINDOW_NORMAL)
     cv2.setMouseCallback("click anchors", on_mouse)
+
+    def crop_to_display_pts(pts):
+        """Convert crop coords to display coords for drawing."""
+        return [(int(px * display_w / crop_w), int(py * display_h / crop_h)) for (px, py) in pts]
 
     msg = anchors[len(PIX_POINTS)][0] if len(PIX_POINTS) < len(anchors) else "All anchors clicked. Press [Enter]."
     while True:
@@ -198,7 +233,7 @@ def main():
         else:
             msg = "All anchors clicked. Press [Enter] to continue."
 
-        vis = draw_help(crop, PIX_POINTS, msg)
+        vis = draw_help(display_img, crop_to_display_pts(PIX_POINTS), msg)
         cv2.imshow("click anchors", vis)
         k = cv2.waitKey(1) & 0xFF
         if k == ord('u') and PIX_POINTS:
@@ -215,25 +250,33 @@ def main():
 
     cv2.destroyAllWindows()
 
-    # Collect field coords (with defaults shown and editable)
-    print("\nEnter FIELD coordinates (meters) for each clicked point, in the SAME order.")
-    print("Press Enter to accept the default shown in [brackets].  Format:  x y")
+    # Collect field coords — use anchor defaults directly when available (no prompt needed)
     field_pts = []
-    for i, (px, py) in enumerate(PIX_POINTS):
-        default_xy = anchors[i][1] if i < len(anchors) else (0.0, 0.0)
-        default_str = f"{default_xy[0]:.3f} {default_xy[1]:.3f}"
-        while True:
-            s = input(f"Field coords for point #{i+1} (pixel=({px},{py})) [{default_str}]: ").strip()
-            if not s:
-                fx, fy = default_xy
-                field_pts.append((fx, fy))
-                break
-            try:
-                fx, fy = map(float, s.split())
-                field_pts.append((fx, fy))
-                break
-            except Exception:
-                print("  -> Please enter two numbers: x y (or press Enter to keep default)")
+    all_have_defaults = all(i < len(anchors) for i in range(len(PIX_POINTS)))
+    if args.anchor_plan == "custom" and all_have_defaults:
+        print("\nUsing field coordinates from anchor JSON (no input needed):")
+        for i, (px, py) in enumerate(PIX_POINTS):
+            fx, fy = anchors[i][1]
+            field_pts.append((fx, fy))
+            print(f"  Point #{i+1}: pixel=({px},{py})  →  field=({fx:.3f}, {fy:.3f})")
+    else:
+        print("\nEnter FIELD coordinates (meters) for each clicked point, in the SAME order.")
+        print("Press Enter to accept the default shown in [brackets].  Format:  x y")
+        for i, (px, py) in enumerate(PIX_POINTS):
+            default_xy = anchors[i][1] if i < len(anchors) else (0.0, 0.0)
+            default_str = f"{default_xy[0]:.3f} {default_xy[1]:.3f}"
+            while True:
+                s = input(f"Field coords for point #{i+1} (pixel=({px},{py})) [{default_str}]: ").strip()
+                if not s:
+                    fx, fy = default_xy
+                    field_pts.append((fx, fy))
+                    break
+                try:
+                    fx, fy = map(float, s.split())
+                    field_pts.append((fx, fy))
+                    break
+                except Exception:
+                    print("  -> Please enter two numbers: x y (or press Enter to keep default)")
 
     H, mask = compute_homography(PIX_POINTS, field_pts)
     print("\nHomography (3x3):")
@@ -241,6 +284,9 @@ def main():
     print(H)
 
     prev = preview_homography(crop, H, grid_step=1.0, field_w=args.field_w, field_h=args.field_h)
+    if prev.shape[1] > max_d or prev.shape[0] > max_d:
+        scale_p = min(max_d / prev.shape[1], max_d / prev.shape[0])
+        prev = cv2.resize(prev, (int(prev.shape[1] * scale_p), int(prev.shape[0] * scale_p)), interpolation=cv2.INTER_AREA)
     cv2.imshow("homography preview (grid overlaid)", prev)
     print("Close the preview window to save.")
     cv2.waitKey(0)

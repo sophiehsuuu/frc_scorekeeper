@@ -1,25 +1,18 @@
-# 2026 REBUILT Field ROIs
-# Field size: 16.54m x 8.07m (651.2in x 317.7in)
-# Coordinates are in field meters
 coords_mode: field_meters
 field_size_m:
   x: 16.54
   y: 8.07
-
-# Camera configuration - update with your homography
 camera:
   layout: rebuilt_2026
   view: main
   frame_size:
-  - 1920
-  - 1080
-  video_rect:  # Crop area of the video showing the field [x, y, w, h]
+  - 1846
+  - 682
+  video_rect:
   - 0
   - 0
-  - 1920
-  - 1080
-  # Homography matrix (pixel -> field meters)
-  # Use scripts/homography_clicker.py to compute this for your camera setup
+  - 1846
+  - 682
   homography:
   - - 0.01
     - 0.0
@@ -30,116 +23,111 @@ camera:
   - - 0.0
     - 0.0
     - 1.0
-
-# ROIs per alliance
-# Use src/field/roi_polygon_clicker.py to define these polygons
 rois:
   blue:
-    # HUB - single scoring zone for fuel balls
-    # Located on the red side of the field for blue alliance to score in
     hub:
       polygons:
-      - - - 14.0   # Example coordinates - replace with actual
-          - 3.5
-        - - 15.0
-          - 3.5
-        - - 15.0
-          - 4.5
-        - - 14.0
-          - 4.5
-    
-    # OUTPOST - human player feeding station (not a scoring zone)
-    outpost:
+      - - - 4.06
+          - 3.81
+        - - 5.19
+          - 3.83
+        - - 5.53
+          - 4.14
+        - - 5.73
+          - 4.61
+        - - 5.1
+          - 4.71
+        - - 4.42
+          - 4.8
+        - - 4.01
+          - 3.81
+    climb_low:
       polygons:
-      - - - 0.0
-          - 0.0
-        - - 1.5
-          - 0.0
-        - - 1.5
-          - 2.0
-        - - 0.0
-          - 2.0
-    
-    # TOWER - climbing zone
-    tower:
+      - - - 1.33
+          - 3.04
+        - - 1.49
+          - 2.26
+        - - 1.9
+          - 2.62
+        - - 1.85
+          - 3.3
+        - - 1.33
+          - 3.05
+    climb_mid:
       polygons:
-      - - - 1.0
-          - 3.5
-        - - 2.5
-          - 3.5
-        - - 2.5
-          - 4.5
-        - - 1.0
-          - 4.5
-    
-    # Robot starting line
-    robot_starting_line:
+      - - - 1.18
+          - 3.64
+        - - 1.3
+          - 3.12
+        - - 1.79
+          - 3.36
+        - - 1.71
+          - 3.81
+        - - 1.19
+          - 3.66
+    climb_high:
       polygons:
-      - - - 0.0
-          - 2.5
-        - - 3.0
-          - 2.5
-        - - 3.0
-          - 5.5
-        - - 0.0
-          - 5.5
-
+      - - - 1.06
+          - 4.19
+        - - 1.2
+          - 3.66
+        - - 1.72
+          - 3.87
+        - - 1.63
+          - 4.41
+        - - 1.08
+          - 4.19
   red:
-    # HUB - single scoring zone for fuel balls
-    # Located on the blue side of the field for red alliance to score in
     hub:
       polygons:
-      - - - 1.5    # Example coordinates - replace with actual
-          - 3.5
-        - - 2.5
-          - 3.5
-        - - 2.5
-          - 4.5
-        - - 1.5
-          - 4.5
-    
-    # OUTPOST - human player feeding station (not a scoring zone)
-    outpost:
+      - - - 11.51
+          - 3.73
+        - - 11.24
+          - 4.07
+        - - 10.98
+          - 5.15
+        - - 11.75
+          - 5.11
+        - - 12.46
+          - 4.39
+        - - 12.71
+          - 3.73
+        - - 11.51
+          - 3.73
+  climb:
+    low:
       polygons:
-      - - - 15.0
-          - 6.0
-        - - 16.54
-          - 6.0
-        - - 16.54
-          - 8.07
-        - - 15.0
-          - 8.07
-    
-    # TOWER - climbing zone
-    tower:
+      - - - 14.79
+          - 3.28
+        - - 14.66
+          - 2.6
+        - - 15.12
+          - 2.22
+        - - 15.26
+          - 3.04
+        - - 14.78
+          - 3.29
+    mid:
       polygons:
-      - - - 14.0
-          - 3.5
-        - - 15.5
-          - 3.5
-        - - 15.5
-          - 4.5
-        - - 14.0
-          - 4.5
-    
-    # Robot starting line
-    robot_starting_line:
+      - - - 14.9
+          - 3.87
+        - - 14.79
+          - 3.31
+        - - 15.26
+          - 3.09
+        - - 15.29
+          - 3.63
+        - - 14.91
+          - 3.85
+    high:
       polygons:
-      - - - 13.5
-          - 2.5
-        - - 16.54
-          - 2.5
-        - - 16.54
-          - 5.5
-        - - 13.5
-          - 5.5
-
-# Note: These are placeholder polygons!
-# Use the ROI labeling tool to define accurate polygons for your camera setup:
-#   python src/field/roi_polygon_clicker.py \
-#     --image your_field_screenshot.png \
-#     --cameras configs/cameras.json \
-#     --layout rebuilt_2026 \
-#     --roi_key hub \
-#     --alliance blue \
-#     --out configs/2026_field_rois.yaml
+      - - - 14.98
+          - 4.44
+        - - 14.89
+          - 3.93
+        - - 15.25
+          - 3.77
+        - - 15.28
+          - 4.33
+        - - 15.02
+          - 4.39

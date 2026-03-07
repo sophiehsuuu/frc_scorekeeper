@@ -1,0 +1,33 @@
+# Ignore video files (large, slow down Cursor)
+*.mp4
+*.avi
+*.mov
+*.mkv
+*.webm
+
+# Ignore raw video folder
+raw/
+
+# Ignore output videos
+test_*.mp4
+*_annotated.mp4
+*_result.mp4
+
+# Also ignore model files (large)
+*.pt
+runs/
+
+# Ignore large data folders
+data/cleanweek0/
+data/auto_labeled/
+data/roboflow_*/
+
+# Python cache
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# OS files
+.DS_Store
+Thumbs.db
